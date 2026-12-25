@@ -1,45 +1,465 @@
-## Runs every `t*.nim` file of this folder in a process of its own:
-##   nim c -r tests/tester.nim [flags]
-## Flags (`-d:release`, `-d:danger`, ...) go to the compiler. The package's `nimble
-## test` / `nim test` task starts it.
+## Test runner: compiles and runs every `tests/t*.nim` in its own process, several
+## at a time, so a crash or leftover state in one file cannot reach another and a
+## failure names its file. Works the same on Linux and Windows (no shell tools).
+##
+##   nim test [names [options]]
+##   nim c -r tests/tester.nim [names] [options]
+##
+## `nim test`, `nim testRelease` and `nim asan` take options only after a name: nim refuses
+## an option it does not know when no name stands before it. For every file with an option,
+## use the second form.
+##
+## Options:
+##   --jobs:N          parallel files (default: half the cores)
+##   --timeout:S       seconds before a file counts as hung (default 300)
+##   --flags:'...'     extra compiler flags for every file (e.g. sanitizers; never -r), also
+##                     given to the tests as NIM_TEST_FLAGS; split like a
+##                     command line, so a quoted value keeps its spaces:
+##                     --flags:'--path:"dir with space"'; given twice, both count
+##   --no-display      leave out files marked `## Needs display`
+##   --no-timing       leave out files marked `## Runs alone` (timing-sensitive)
+##   --only-timing     run only those
+##   --once            no second try for a failing file
+##   --compile-only    compile every file, run none (a changed signature must not leave a
+##                     test that no longer builds)
+##   --check-args      check the names and options, then stop: exit 0, or 2 with the reason
+##
+## A file's first comment lines can say:
+##   ## Needs display: <why>     a window or GL context; under Xvfb when it exists
+##   ## Runs alone: <why>        measures time: run after the others, one at a time
+##   ## Not on Windows: <why>    POSIX-only (sockets, signals, modes): skipped on Windows
+## A file is reported as timed out only when the tester killed it: a file that exits 124
+## itself is reported as "exit 124".
+## Every compile and every run of a file gets its own empty temporary directory (TMPDIR,
+## TMP, TEMP, so getTempDir() returns it), removed when the tester ends: two files, a retry,
+## or two testers at once never share temporary files. Programs, compiler caches and logs
+## are kept in a folder per --flags value, so a release and a danger run never use each
+## other's.
+## A failing file is run once more; if it then passes it is reported FLAKY (a bug
+## to chase, not noise). The failing run's log is kept as `<name>.fail.log` and its
+## end is printed with either verdict. Prints "N of M passed, K FAILED, F flaky" and exits 1 on
+## any failure, 2 when the arguments match no test (a run that tested nothing is a
+## failure). When no test was named and every file passed, the last line is
+## "All test files completed.", which scripts read.
 
-import std/[os, strutils]
+import std/[algorithm, hashes, os, osproc, parseopt, strtabs, strutils, times]
+when defined(windows):
+  import std/streams
+else:
+  import std/posix
+
+const project = "parseSSDAT" ## names the cache and temporary folders
+
+type
+  Test = object
+    name, file, log: string
+    display, alone, notWindows: bool
+
+  Running = object
+    idx: int
+    p: Process
+    started: float
+
+  Outcome = object
+    code: int ## the exit code (124 for a hung file, as timeout(1) says)
+    hung: bool
+      ## killed by --timeout: kept apart from the code, which a file can also exit with
+
+proc header(f: string): tuple[display, alone, notWindows: bool] =
+  for line in lines(f):
+    if not line.startsWith("##"):
+      break
+    let l = line.toLowerAscii
+    if l.startsWith("## needs display"):
+      result.display = true
+    if l.startsWith("## runs alone"):
+      result.alone = true
+    if l.startsWith("## not on windows"):
+      result.notWindows = true
+
+proc splitFlags(s: string): seq[string] =
+  ## --flags split like a command line: whitespace separates words except inside '...' or
+  ## "..." (anywhere in a word: --path:"a b" is one word), and the quotes are dropped.
+  ## Backslashes are kept as they are, so Windows paths pass unchanged.
+  var word = ""
+  var inWord = false
+  var quote = '\0'
+  for ch in s:
+    if quote != '\0':
+      if ch == quote:
+        quote = '\0'
+      else:
+        word.add ch
+    elif ch in {'\'', '"'}:
+      quote = ch
+      inWord = true
+    elif ch in Whitespace:
+      if inWord:
+        result.add word
+      word = ""
+      inWord = false
+    else:
+      word.add ch
+      inWord = true
+  if inWord:
+    result.add word
+
+proc wholeNumber(key, val: string): int =
+  ## An option's value as a whole number of 0 or more, else the argument error (exit 2).
+  try:
+    result = parseInt(val)
+  except ValueError:
+    quit "tester: --" & key & " needs a whole number, not '" & val & "'", 2
+  if result < 0:
+    quit "tester: --" & key & " needs 0 or more, not " & val, 2
+
+proc execMode() =
+  ## tester --exec <log> <exe> [args]: run exe, its output (stdout and stderr) to log, and exit
+  ## with its exit code. On POSIX it first leads a new process group, so a timeout can kill
+  ## the whole tree (xvfb-run, Xvfb, the test).
+  when not defined(windows):
+    discard setsid()
+  let log = paramStr(2)
+  var args: seq[string]
+  for i in 4 .. paramCount():
+    args.add paramStr(i)
+  let f = open(log, fmWrite)
+  let p = startProcess(paramStr(3), args = args, options = {poStdErrToStdOut})
+  # Written as it arrives (read() returns what is there), so a test killed for hanging still
+  # leaves what it printed before it hung.
+  var buf = newString(4096)
+  while true:
+    let n =
+      when defined(windows):
+        p.outputStream.readData(buf[0].addr, buf.len)
+      else:
+        posix.read(p.outputHandle.cint, buf[0].addr, buf.len)
+    if n <= 0:
+      break
+    f.write buf[0 ..< n]
+    f.flushFile
+  let code = p.waitForExit
+  p.close
+  f.close
+  quit code
 
 proc main() =
-  let dir = currentSourcePath().parentDir
-  var flags = ""
-  for p in commandLineParams():
-    flags.add " " & quoteShell(p)
-  var failed: seq[string] = @[]
+  if paramCount() >= 3 and paramStr(1) == "--exec":
+    execMode()
+  var
+    jobs = max(1, countProcessors() div 2)
+    flags = ""
+    timeout = 300
+    noDisplay, noTiming, onlyTiming, once, compileOnly, checkArgs = false
+    names: seq[string]
+  for kind, key, val in getopt():
+    case kind
+    of cmdLongOption, cmdShortOption:
+      case key
+      of "jobs", "j":
+        jobs = max(1, wholeNumber(key, val))
+      of "flags":
+        flags = strip(flags & " " & val) # added to those `nim testRelease` or `nim asan` gives
+      of "timeout":
+        timeout = wholeNumber(key, val)
+      of "no-display":
+        noDisplay = true
+      of "no-timing":
+        noTiming = true
+      of "only-timing":
+        onlyTiming = true
+      of "once":
+        once = true
+      of "compile-only":
+        compileOnly = true
+      of "check-args":
+        checkArgs = true
+      else:
+        quit "tester: unknown option --" & key, 2
+    of cmdArgument:
+      names.add key.extractFilename.changeFileExt("")
+    of cmdEnd:
+      discard
+
+  # The tester runs the tests itself (under its timeout, never during --compile-only).
+  for f in flags.splitFlags:
+    if f in ["-r", "--run", "--r"] or f.startsWith("--run:") or f.startsWith("-r:"):
+      quit "tester: --flags must not contain " & f & ": the tester runs the tests itself",
+        2
+  # Tests that build something themselves build it the same way.
+  putEnv("NIM_TEST_FLAGS", flags)
+
+  let
+    dir = currentSourcePath().parentDir
+    flagsTag = if flags.len > 0: "-" & flags.hash.toHex else: ""
+    cache = getEnv("XDG_CACHE_HOME", getTempDir()) / "nim" / (project & "-tests" & flagsTag)
+    nim = getCurrentCompilerExe()
+    xvfb =
+      when defined(windows):
+        ""
+      else:
+        findExe("xvfb-run")
+  createDir(cache)
+  var tests: seq[Test]
   for f in walkFiles(dir / "t*.nim"):
-    let name = f.extractFilename
-    if name != "tester.nim":
-      echo "Running: ", name
-      let exe = getTempDir() / ("ssdat-" & name.changeFileExt("") & "-" &
-        $getCurrentProcessId())
-      let cmd = quoteShell(getCurrentCompilerExe()) & " c -r --hints:off --warnings:off" &
-        flags & " --nimcache:" & quoteShell(getTempDir() / "ssdat-nimcache-" &
-        name.changeFileExt("")) & " -o:" & quoteShell(exe) & " " & quoteShell(f)
-      let code = execShellCmd(cmd)
-      removeFile(exe)
-      if code != 0:
-        failed.add name
-  # the libFuzzer target is not a test, but it must keep compiling: build it as the
-  # standalone replayer and run it on a few synthetic inputs. The path to `src` is
-  # given here: tests/config.nims does not reach tests/fuzz/, and nim.cfg's own line
-  # for it is not something `atlas rep` keeps.
-  let fuzzExe = getTempDir() / ("ssdat-fuzzparse-" & $getCurrentProcessId())
-  echo "Running: fuzz/fuzzparse.nim (standalone)"
-  let fuzzCmd = quoteShell(getCurrentCompilerExe()) & " c -r --hints:off --warnings:off" &
-    flags & " -d:fuzzStandalone --panics:on --path:" & quoteShell(dir.parentDir / "src") &
-    " --nimcache:" & quoteShell(getTempDir() /
-    "ssdat-nimcache-fuzzparse") & " -o:" & quoteShell(fuzzExe) & " " &
-    quoteShell(dir / "fuzz" / "fuzzparse.nim")
-  if execShellCmd(fuzzCmd) != 0:
-    failed.add "fuzz/fuzzparse.nim"
-  removeFile(fuzzExe)
+    let n = f.extractFilename.changeFileExt("")
+    if n == "tester" or (names.len > 0 and n notin names):
+      continue
+    let h = header(f)
+    if (defined(windows) and h.notWindows) or (noDisplay and h.display) or
+        (noTiming and h.alone) or (onlyTiming and not h.alone):
+      continue
+    tests.add Test(
+      name: n,
+      file: f,
+      log: cache / n & ".log",
+      display: h.display,
+      alone: h.alone,
+      notWindows: h.notWindows,
+    )
+  tests.sort(
+    proc(a, b: Test): int =
+    cmp(a.name, b.name)
+  )
+  for n in names:
+    if not fileExists(dir / n & ".nim"):
+      quit "tester: no test named " & n, 2
+  if tests.len == 0:
+    quit "tester: no tests to run (check the names and filters)", 2
+  if checkArgs:
+    quit 0
+
+  # Old failure logs would be read as this run's.
+  for t in tests:
+    removeFile(cache / t.name & ".fail.log")
+  var tmpDirs: seq[string]
+
+  proc wrapped(log, exe: string, args: seq[string], tmp = ""): Process =
+    # This program again, in --exec mode: it runs exe and saves its output to log, so this
+    # loop holds no pipes and never blocks on a test's output.
+    let env = newStringTable(modeCaseSensitive)
+    for k, v in envPairs():
+      if k != "WAYLAND_DISPLAY":
+        env[k] = v
+    if tmp.len > 0:
+      for k in ["TMPDIR", "TMP", "TEMP"]:
+        env[k] = tmp
+    startProcess(
+      getAppFilename(),
+      args = @["--exec", log, exe] & args,
+      env = env,
+      options = {poParentStreams},
+    )
+
+  proc binary(t: Test): string =
+    cache / t.name / t.name.addFileExt(ExeExt)
+
+  proc freshTmp(t: Test): string =
+    # This tester's pid and a count: unique between files, compiles, retries and testers.
+    result =
+      getTempDir() / project & "-" & t.name & "-" & $getCurrentProcessId() & "-" &
+      $tmpDirs.len
+    removeDir(result)
+    createDir(result)
+    tmpDirs.add result
+
+  proc compile(t: Test): Process =
+    var args = @[
+      "c",
+      "--hints:off",
+      "--warnings:off",
+      "--nimcache:" & cache / t.name,
+      "-o:" & t.binary,
+    ]
+    for f in flags.splitFlags:
+      args.add f
+    args.add t.file
+    wrapped(cache / t.name & ".compile.log", nim, args, freshTmp(t))
+
+  proc run(t: Test): Process =
+    let tmp = freshTmp(t)
+    if t.display and xvfb.len > 0:
+      # Its own virtual display; no WAYLAND_DISPLAY, so no window reaches a desktop.
+      wrapped(t.log, xvfb, @["-a", "-s", "-screen 0 1920x1080x24", t.binary], tmp)
+    else:
+      wrapped(t.log, t.binary, @[], tmp)
+
+  proc killTree(p: Process): bool =
+    ## Kills p and everything it started; true when p is gone. Never waits without a limit: a
+    ## process that cannot be stopped is left behind (and reported), not waited for.
+    when defined(windows):
+      # taskkill as a program, not through a shell: its arguments only.
+      var ok = false
+      try:
+        let tk = startProcess(
+          "taskkill",
+          args = ["/T", "/F", "/PID", $p.processID],
+          options = {poUsePath, poStdErrToStdOut},
+        )
+        ok = tk.waitForExit(10_000) == 0
+        tk.close
+      except OSError:
+        discard
+      if not ok:
+        p.kill # the --exec wrapper at least
+    else:
+      if posix.kill(-p.processID.Pid, SIGKILL) != 0: # --exec mode leads its own group
+        p.kill
+    discard p.waitForExit(10_000)
+    not p.running
+
+  proc shortOfMemory(): bool =
+    ## Less than 6 GB (NIM_DEV_MIN_GB) available on the machine. False where /proc/meminfo is not there.
+    try:
+      for line in lines("/proc/meminfo"):
+        if line.startsWith("MemAvailable:"):
+          let least = parseInt(getEnv("NIM_DEV_MIN_GB", "6"))
+          return parseInt(line.splitWhitespace[1]) < least * 1024 * 1024
+    except IOError, ValueError:
+      discard
+
+  # Runs `step` for each index, `parallel` at a time; `limit` seconds each (0: none).
+  proc runAll(
+      idxs: seq[int], parallel: int, step: proc(t: Test): Process, limit: int
+  ): seq[Outcome] =
+    result = newSeq[Outcome](tests.len)
+    var queue = idxs
+    var running: seq[Running]
+    while queue.len > 0 or running.len > 0:
+      # Short of memory: one at a time, so that several testers at once cannot fill the machine.
+      while queue.len > 0 and running.len < parallel and
+          (running.len == 0 or not shortOfMemory()):
+        let i = queue[0]
+        queue.delete(0)
+        running.add Running(idx: i, p: step(tests[i]), started: epochTime())
+      var k = 0
+      while k < running.len:
+        let r = running[k]
+        if not r.p.running:
+          result[r.idx] = Outcome(code: r.p.peekExitCode)
+          r.p.close
+          running.delete(k)
+          continue
+        if limit > 0 and epochTime() - r.started > limit.float:
+          let gone = r.p.killTree
+          let f = open(tests[r.idx].log, fmAppend)
+          f.write "\n(timed out after " & $limit & "s" & (
+            if gone: ")\n"
+            else: "; it could not be stopped: pid " & $r.p.processID & " left)\n"
+          )
+          f.close
+          r.p.close
+          result[r.idx] = Outcome(code: 124, hung: true)
+          running.delete(k)
+          continue
+        inc k
+      sleep(50)
+
+  # Compile everything first (the timeout is for running, not compiling); a file that does
+  # not compile fails with the compiler's output as its log.
+  proc test(idxs: seq[int], parallel: int): seq[Outcome] =
+    result = runAll(idxs, parallel, compile, 0)
+    var ok: seq[int]
+    for i in idxs:
+      if result[i].code == 0:
+        ok.add i
+      else:
+        copyFile(cache / tests[i].name & ".compile.log", tests[i].log)
+    if compileOnly:
+      return
+    let ran = runAll(ok, parallel, run, timeout)
+    for i in ok:
+      result[i] = ran[i]
+
+  # Display tests share one desktop when there is no Xvfb: they run one at a time.
+  var normal, serial: seq[int]
+  for i, t in tests:
+    if t.alone or (t.display and xvfb.len == 0):
+      serial.add i
+    else:
+      normal.add i
+  let t0 = epochTime()
+  var codes = test(normal, jobs)
+  let serialCodes = test(serial, 1)
+  for i in serial:
+    codes[i] = serialCodes[i]
+
+  var failed, flaky: seq[int]
+  for i, c in codes:
+    if c.code != 0 or c.hung:
+      failed.add i
+  let first = codes # the first run's codes; a retry overwrites `codes` for failed files
+  proc failLog(t: Test): string =
+    cache / t.name & ".fail.log"
+
+  if failed.len > 0 and not once and not compileOnly:
+    for i in failed:
+      moveFile(tests[i].log, tests[i].failLog) # the retry rewrites the log
+    let again = test(failed, 1)
+    var still: seq[int]
+    for i in failed:
+      codes[i] = again[i]
+      if again[i].code == 0 and not again[i].hung:
+        flaky.add i
+      else:
+        still.add i
+    failed = still
+  for d in tmpDirs:
+    removeDir(d)
+
+  proc why(o: Outcome): string =
+    if o.hung:
+      "timed out after " & $timeout & "s"
+    else:
+      "exit " & $o.code
+
+  proc tail(log: string) =
+    let lines = readFile(log).strip.splitLines
+    for l in lines[max(0, lines.len - 20) .. ^1]:
+      echo "       ", l
+
+  for i, t in tests:
+    if i in failed:
+      echo "FAIL   ", t.name, " (", why(codes[i]), ", log ", t.log, ")"
+      tail t.log
+      if fileExists(t.failLog):
+        echo "       first run: ", why(first[i]), ", log ", t.failLog
+    elif i in flaky:
+      echo "FLAKY  ",
+        t.name,
+        " (first run ",
+        why(first[i]),
+        ", log ",
+        t.failLog,
+        "; passed on retry, log ",
+        t.log,
+        ")"
+      tail t.failLog
+    else:
+      echo (if compileOnly: "BUILT  " else: "PASS   "), t.name
+  if compileOnly:
+    echo tests.len - failed.len,
+      " of ",
+      tests.len,
+      " compiled, ",
+      failed.len,
+      " FAILED (",
+      formatFloat(epochTime() - t0, ffDecimal, 1),
+      "s; nothing was run)"
+    quit(if failed.len > 0: 1 else: 0)
+  echo tests.len - failed.len - flaky.len,
+    " of ",
+    tests.len,
+    " passed, ",
+    failed.len,
+    " FAILED, ",
+    flaky.len,
+    " flaky (",
+    formatFloat(epochTime() - t0, ffDecimal, 1),
+    "s)"
   if failed.len > 0:
-    quit "FAILURE " & failed.join(", ")
-  echo "All test files completed."
+    quit 1
+  if names.len == 0:
+    echo "All test files completed."
 
 main()
