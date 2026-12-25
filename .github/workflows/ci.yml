@@ -2,25 +2,31 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, devel ]
     paths:
       - '**'
       - '!**.md'
   pull_request:
-    branches: [ main ]
+    branches: [ main, devel ]
     paths:
       - '**'
       - '!**.md'
   workflow_dispatch:     # the "Run workflow" button
 
-# A new push cancels the run still going for the same branch or pull request.
+# One run per branch or pull request at a time. A newer push waits (only the newest waiting
+# run is kept), so a run that has started always finishes.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   linux:
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # The compilers and the tester keep their caches here: the folder cached below.
+      XDG_CACHE_HOME: /home/runner/.cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,7 +34,7 @@ jobs:
       - name: Set up Nim
         uses: jiro4989/setup-nim-action@v2
         with:
-          nim-version: '2.4.2' # the build uses its bundled atlas
+          nim-version: '2.4.4' # the build uses its bundled atlas
 
       # Safe here: a CI checkout has no local working copies under deps/.
       - name: Fetch dependencies (Atlas)
@@ -36,6 +42,13 @@ jobs:
 
       - name: Check the lock, nim.cfg and deps/ agree
         run: nim depsCheck
+
+      # Compiles only what changed since an older run of the same compiler.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/nim
+          key: nimcache-linux-2.4.4-${{ github.sha }}
+          restore-keys: nimcache-linux-2.4.4-
 
       - name: nph, the formatter tformat checks with
         run: |
@@ -57,21 +70,39 @@ jobs:
         run: nim bench
 
   windows:
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
     runs-on: windows-latest
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    env:
+      XDG_CACHE_HOME: ${{ github.workspace }}/nimcache-win
     steps:
+      - name: Keep line endings as committed     # tests that compare text compare bytes
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Nim
         uses: jiro4989/setup-nim-action@v2
         with:
-          nim-version: '2.4.2'
+          nim-version: '2.4.4'
 
       - name: Fetch dependencies (Atlas)
         run: atlas rep atlas.lock
 
-      - name: Run the tests (debug)
-        run: nim test
+      - uses: actions/cache@v4
+        with:
+          path: nimcache-win
+          key: nimcache-windows-2.4.4-${{ github.sha }}
+          restore-keys: nimcache-windows-2.4.4-
 
-      - name: Run the tests (release and danger)
-        run: nim testRelease
+      # The tester is run directly: `nim test` takes options only after a test's name.
+      - name: Run the tests (debug)
+        run: nim c -r --hints:off --warnings:off tests/tester.nim --timeout:900
+
+      - name: Run the tests (release)
+        run: nim c -r --hints:off --warnings:off tests/tester.nim --timeout:900 --flags:-d:release
+
+      - name: Run the tests (danger)
+        run: nim c -r --hints:off --warnings:off tests/tester.nim --timeout:900 --flags:-d:danger
