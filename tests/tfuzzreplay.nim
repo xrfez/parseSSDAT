@@ -20,9 +20,16 @@ proc main() =
     exe = tmp / "fuzzparse".addFileExt(ExeExt)
   try:
     # The path to `src` is given here: tests/config.nims does not reach tests/fuzz/.
-    let args = @["c", "--hints:off", "--warnings:off"] & parseCmdLine(getEnv("NIM_TEST_FLAGS")) &
-      @["-d:fuzzStandalone", "--panics:on", "--path:" & tests.parentDir / "src",
-        "--nimcache:" & tmp / "nimcache", "-o:" & exe, tests / "fuzz" / "fuzzparse.nim"]
+    let args =
+      @["c", "--hints:off", "--warnings:off"] & parseCmdLine(getEnv("NIM_TEST_FLAGS")) &
+      @[
+        "-d:fuzzStandalone",
+        "--panics:on",
+        "--path:" & tests.parentDir / "src",
+        "--nimcache:" & tmp / "nimcache",
+        "-o:" & exe,
+        tests / "fuzz" / "fuzzparse.nim",
+      ]
     let built = run(getCurrentCompilerExe(), args)
     doAssert built == 0, "fuzzparse.nim does not compile: exit " & $built
     let replayed = run(exe, [])

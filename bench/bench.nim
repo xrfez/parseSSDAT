@@ -17,12 +17,22 @@ import ../tests/datsynth
 proc megabytes(bytes: int64): float64 =
   float64(bytes) / 1e6
 
-proc rate(what: string; files, refused: int; bytes: int64; took: Duration) =
+proc rate(what: string, files, refused: int, bytes: int64, took: Duration) =
   let s = max(float64(took.inNanoseconds) / 1e9, 1e-9)
-  echo what.alignLeft(14), files, " files in ", formatFloat(s, ffDecimal, 3), " s: ",
-    formatFloat(float64(files) / s, ffDecimal, 0), " files/s, ",
-    formatFloat(megabytes(bytes) / s, ffDecimal, 0), " MB/s", (if refused > 0:
-    ", " & $refused & " refused" else: "")
+  echo what.alignLeft(14),
+    files,
+    " files in ",
+    formatFloat(s, ffDecimal, 3),
+    " s: ",
+    formatFloat(float64(files) / s, ffDecimal, 0),
+    " files/s, ",
+    formatFloat(megabytes(bytes) / s, ffDecimal, 0),
+    " MB/s",
+    (
+      if refused > 0:
+        ", " & $refused & " refused"
+      else: ""
+    )
 
 proc run(paths: seq[string]) =
   var bytes = 0'i64
@@ -38,7 +48,8 @@ proc run(paths: seq[string]) =
         discard readDatInfo(p)
       except DatFormatError:
         inc refused
-    if pass == 2: rate("info only", paths.len, refused, bytes, getMonoTime() - t)
+    if pass == 2:
+      rate("info only", paths.len, refused, bytes, getMonoTime() - t)
     refused = 0
     var samples = 0
     t = getMonoTime()
@@ -57,14 +68,23 @@ proc main() =
   var paths: seq[string] = @[]
   var made = ""
   if args.len == 0 or args[0].allCharsInSet(Digits):
-    let count = if args.len > 0: parseInt(args[0]) else: 400
+    let count =
+      if args.len > 0:
+        parseInt(args[0])
+      else:
+        400
     made = getTempDir() / ("ssdat-bench-" & $getCurrentProcessId())
     createDir(made)
     for i in 0 ..< count:
       let samples = if i mod 8 == 7: 4000 else: 12000 # one 4 s file in eight
-      writeFile(made / ("f" & $i & ".dat"), cast[string](synthDat(SynthDat(
-        samples: samples, fileNumber: 1000 + i, line: i, station: i * 2,
-        sweepId: i))))
+      writeFile(
+        made / ("f" & $i & ".dat"),
+        cast[string](synthDat(
+          SynthDat(
+            samples: samples, fileNumber: 1000 + i, line: i, station: i * 2, sweepId: i
+          )
+        )),
+      )
       paths.add made / ("f" & $i & ".dat")
   else:
     for dir in args:

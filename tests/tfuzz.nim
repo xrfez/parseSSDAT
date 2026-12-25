@@ -14,7 +14,7 @@ import datsynth
 
 var reused: DatShot ## one shot decodes every input, as a caller that keeps one does
 
-proc tryParse(d: openArray[byte]; allow: bool): bool =
+proc tryParse(d: openArray[byte], allow: bool): bool =
   ## True when `d` decoded; false when `DatFormatError` refused it. Anything else
   ## escapes and fails the test. The reused shot and the info agree with a new decode.
   try:
@@ -41,7 +41,7 @@ proc tryParse(d: openArray[byte]; allow: bool): bool =
   except DatFormatError as e:
     doAssert e.msg.len > 0
 
-proc corrupted(d: seq[byte]; r: var Rand): seq[byte] =
+proc corrupted(d: seq[byte], r: var Rand): seq[byte] =
   ## One random byte of `d` changed; half the time its block is summed again, so
   ## the checks behind the checksum are reached.
   result = d
@@ -76,8 +76,11 @@ proc main*() =
 
   block splices:
     var r = initRand(918273)
-    let other = synthDat(SynthDat(samples: 3 * 54, fileNumber: 99, serial: 7,
-      qcOffset: 100, truncateAfter: -1))
+    let other = synthDat(
+      SynthDat(
+        samples: 3 * 54, fileNumber: 99, serial: 7, qcOffset: 100, truncateAfter: -1
+      )
+    )
     let sources = [base, other]
     for i in 0 ..< 500:
       var d: seq[byte] = @[]
@@ -87,7 +90,8 @@ proc main*() =
         d.add src.toOpenArray(b * 512, b * 512 + 511)
       if r.rand(3) == 0: # a first block that is a real header
         for j in 0 ..< 512:
-          if d.len >= 512: d[j] = base[j]
+          if d.len >= 512:
+            d[j] = base[j]
       discard tryParse(d, false)
       discard tryParse(d, true)
 
@@ -108,7 +112,8 @@ proc main*() =
   block headerNumbers:
     ## Large and small numbers in the header fields of every block.
     var r = initRand(31337)
-    const extremes = [0'u32, 1, 2, 3, 53, 54, 55, 0x7FFFFFFF'u32, 0x80000000'u32, 0xFFFFFFFF'u32]
+    const extremes =
+      [0'u32, 1, 2, 3, 53, 54, 55, 0x7FFFFFFF'u32, 0x80000000'u32, 0xFFFFFFFF'u32]
     for k in 0 .. 7:
       for field in [4, 8, 12, 16, 46, 492]:
         for v in extremes:

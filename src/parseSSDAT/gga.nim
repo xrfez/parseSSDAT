@@ -6,11 +6,10 @@
 import std/strutils
 import ./types
 
-const
-  Pow10 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
-    1e14, 1e15]
+const Pow10 =
+  [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15]
 
-func decimal(t: string; a, b: int; signed: bool; v: var float64): bool =
+func decimal(t: string, a, b: int, signed: bool, v: var float64): bool =
   ## `t[a ..< b]` as a plain decimal number: digits, one point, a sign when
   ## `signed`, at most 15 digits. Exact: the quotient of two exactly held numbers.
   result = false
@@ -31,7 +30,8 @@ func decimal(t: string; a, b: int; signed: bool; v: var float64): bool =
       ok = digits <= 15
       if ok:
         mant = mant * 10 + int64(ord(c) - ord('0'))
-        if point: inc frac
+        if point:
+          inc frac
     elif c == '.' and not point:
       point = true
     else:
@@ -39,10 +39,11 @@ func decimal(t: string; a, b: int; signed: bool; v: var float64): bool =
     inc i
   if ok and digits > 0:
     v = float64(mant) / Pow10[frac]
-    if neg: v = -v
+    if neg:
+      v = -v
     result = true
 
-func fieldAt(t: string; s0, stop, i: int; a, b: var int): bool =
+func fieldAt(t: string, s0, stop, i: int, a, b: var int): bool =
   ## The range `a ..< b` of comma-separated field `i` of `t[s0 ..< stop]`.
   var idx = 0
   var j = s0
@@ -58,28 +59,30 @@ func fieldAt(t: string; s0, stop, i: int; a, b: var int): bool =
         a = j + 1
     inc j
 
-func degMin(t: string; a, b, degDigits, maxDeg: int; v: var float64): bool =
+func degMin(t: string, a, b, degDigits, maxDeg: int, v: var float64): bool =
   ## `ddmm.mmmm` (or `dddmm.mmmm`) as unsigned decimal degrees.
   result = false
   if b - a >= degDigits + 2 and b - a <= 24 and t[a + degDigits] in Digits:
     var deg = 0
     var ok = true
     for i in a ..< a + degDigits:
-      if t[i] in Digits: deg = deg * 10 + (ord(t[i]) - ord('0'))
-      else: ok = false
+      if t[i] in Digits:
+        deg = deg * 10 + (ord(t[i]) - ord('0'))
+      else:
+        ok = false
     var minutes = 0.0
     if ok and decimal(t, a + degDigits, b, false, minutes) and minutes < 60 and
         deg <= maxDeg and (deg < maxDeg or minutes == 0):
       v = float64(deg) + minutes / 60
       result = true
 
-func optDecimal(t: string; s0, stop, i: int; v: var float64): bool =
+func optDecimal(t: string, s0, stop, i: int, v: var float64): bool =
   ## Field `i` as a signed number; an empty or absent field is 0 and fine.
   var a, b: int
   v = 0
   result = not fieldAt(t, s0, stop, i, a, b) or a == b or decimal(t, a, b, true, v)
 
-func optCount(t: string; s0, stop, i: int; v: var int): bool =
+func optCount(t: string, s0, stop, i: int, v: var int): bool =
   var a, b: int
   v = 0
   result = true
@@ -87,16 +90,20 @@ func optCount(t: string; s0, stop, i: int; v: var int): bool =
     result = b - a <= 6 # the length first: a longer run of digits would overflow `v`
     if result:
       for j in a ..< b:
-        if t[j] in Digits: v = v * 10 + (ord(t[j]) - ord('0'))
-        else: result = false
+        if t[j] in Digits:
+          v = v * 10 + (ord(t[j]) - ord('0'))
+        else:
+          result = false
 
-func hemisphere(t: string; s0, stop, i: int; plus, minus: char): int =
+func hemisphere(t: string, s0, stop, i: int, plus, minus: char): int =
   ## 1 for `plus`, -1 for `minus`, 0 when field `i` is neither.
   var a, b: int
   result = 0
   if fieldAt(t, s0, stop, i, a, b) and b - a == 1:
-    if t[a] == plus: result = 1
-    elif t[a] == minus: result = -1
+    if t[a] == plus:
+      result = 1
+    elif t[a] == minus:
+      result = -1
 
 func parseGga*(text: string): DatGga =
   ## The first well-formed GGA sentence in `text` (the GNSS text of the header

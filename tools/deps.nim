@@ -28,7 +28,7 @@ const
   endMark = "############# end Atlas config section   ##########"
 
 type Ctx = object
-  root: string        ## absolute project root
+  root: string ## absolute project root
   lock: JsonNode
   mounts: seq[string] ## absolute mount points of this process
 
@@ -115,15 +115,21 @@ proc writeCfg(c: Ctx) =
     for line in lines(path):
       case state
       of 0:
-        if line == beginMark: state = 1 else: before.add line
+        if line == beginMark:
+          state = 1
+        else:
+          before.add line
       of 1:
-        if line == endMark: state = 2
+        if line == endMark:
+          state = 2
       else:
         after.add line
   var text = ""
-  if before.len > 0: text.add before.join("\n") & "\n"
+  if before.len > 0:
+    text.add before.join("\n") & "\n"
   text.add section
-  if after.len > 0: text.add after.join("\n") & "\n"
+  if after.len > 0:
+    text.add after.join("\n") & "\n"
   writeFile(path, text)
 
 proc nimbleFile(root: string): string =
@@ -133,7 +139,8 @@ proc nimbleFile(root: string): string =
 
 proc requiresOf(nimble: string): seq[string] =
   ## The quoted strings of every `requires` statement (multi-line ones too).
-  if nimble.len == 0: return
+  if nimble.len == 0:
+    return
   var inRequires = false
   for raw in lines(nimble):
     let line = raw.strip
@@ -143,9 +150,11 @@ proc requiresOf(nimble: string): seq[string] =
       var rest = line
       while true:
         let a = rest.find('"')
-        if a < 0: break
+        if a < 0:
+          break
         let b = rest.find('"', a + 1)
-        if b < 0: break
+        if b < 0:
+          break
         result.add rest[a + 1 ..< b]
         rest = rest[b + 1 .. ^1]
       inRequires = line.endsWith(",") or line.endsWith("(")
@@ -155,18 +164,22 @@ proc packageOf(req: string): string =
   var name = req.strip
   for sep in [" ", ">", "<", "=", "#", "@", "^", "~"]:
     let i = name.find(sep)
-    if i > 0: name = name[0 ..< i]
+    if i > 0:
+      name = name[0 ..< i]
   name = name.strip(chars = {'/'})
-  if name.endsWith(".git"): name.setLen(name.len - 4)
+  if name.endsWith(".git"):
+    name.setLen(name.len - 4)
   name.rsplit('/', maxsplit = 1)[^1]
 
 func normName(s: string): string =
   ## Atlas-style directory name: lowercase, without a nim- prefix or -nim suffix.
   result = s.toLowerAscii
   for p in ["nim-", "nim_"]:
-    if result.startsWith(p) and result.len > p.len: result = result[p.len .. ^1]
+    if result.startsWith(p) and result.len > p.len:
+      result = result[p.len .. ^1]
   for p in ["-nim", "_nim", ".nim"]:
-    if result.endsWith(p) and result.len > p.len: result.setLen(result.len - p.len)
+    if result.endsWith(p) and result.len > p.len:
+      result.setLen(result.len - p.len)
 
 proc isLocked(c: Ctx, pkg: string): bool =
   let want = pkg.normName
@@ -181,7 +194,9 @@ proc status(c: Ctx) =
   for key, item in c.lock["items"]:
     let dir = item.dirOf
     let locked = item["commit"].getStr
-    var line = key.alignLeft(16) & " " & dir.alignLeft(24) & " lock " & locked[0 ..< min(10, locked.len)]
+    var line =
+      key.alignLeft(16) & " " & dir.alignLeft(24) & " lock " &
+      locked[0 ..< min(10, locked.len)]
     if not dirExists(c.root / dir / ".git") and not fileExists(c.root / dir / ".git"):
       line.add "  MISSING (run sync)"
     else:
@@ -189,7 +204,8 @@ proc status(c: Ctx) =
       line.add " head " & head[0 ..< 10]
       if c.isMounted(dir):
         let branch = git("-C", c.root / dir, "branch", "--show-current").output
-        line.add "  [MOUNTED live repo" & (if branch.len > 0: ", branch " & branch else: "") & "]"
+        line.add "  [MOUNTED live repo" &
+          (if branch.len > 0: ", branch " & branch else: "") & "]"
       elif head != locked:
         line.add "  MISMATCH (run sync)"
       if git("-C", c.root / dir, "status", "--porcelain").output.len > 0:
@@ -217,13 +233,15 @@ proc sync(c: Ctx) =
       echo "ok    ", key
       continue
     if git("-C", abs, "status", "--porcelain").output.len > 0:
-      fail dir & " has local changes and is not at the locked commit; commit or move them first"
+      fail dir &
+        " has local changes and is not at the locked commit; commit or move them first"
     discard gitOrFail("-C", abs, "checkout", "-q", "--detach", commit)
     echo "moved ", key, " ", head[0 ..< 10], " -> ", commit[0 ..< 10]
 
 proc nimbleCopyCurrent(c: Ctx): bool =
   let f = nimbleFile(c.root)
-  if f.len == 0 or not c.lock.hasKey("nimbleFile"): return true
+  if f.len == 0 or not c.lock.hasKey("nimbleFile"):
+    return true
   let copy = c.lock["nimbleFile"]["content"].getElems.mapIt(it.getStr)
   readFile(f).split('\n') == copy
 
@@ -253,8 +271,8 @@ proc regen(c: var Ctx) =
   c.writeCfg
   let f = nimbleFile(c.root)
   if f.len > 0:
-    c.lock["nimbleFile"] = %*{"filename": f.lastPathPart,
-                              "content": readFile(f).split('\n')}
+    c.lock["nimbleFile"] =
+      %*{"filename": f.lastPathPart, "content": readFile(f).split('\n')}
   c.saveLock
   echo "deps: rewrote nim.cfg's Atlas section and the lock's nimble copy"
 
@@ -283,14 +301,27 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
         sub = s.split('=', 1)[1].strip.strip(chars = {'"'})
   if sub.len == 0 and toSeq(walkFiles(abs / "src" / "*.nim")).len > 0:
     sub = "src"
-  let modPath = if sub.len > 0 and sub != ".": dir / sub else: dir
-  echo "add   ", key, " @ ", commit[0 ..< 10], (if tag.len > 0 and not tag.startsWith(
-      "fatal"): " (" & tag & ")" else: ""),
-    " -> ", dir, ", --path:\"", modPath, "\""
+  let modPath =
+    if sub.len > 0 and sub != ".":
+      dir / sub
+    else:
+      dir
+  echo "add   ",
+    key,
+    " @ ",
+    commit[0 ..< 10],
+    (if tag.len > 0 and not tag.startsWith("fatal"): " (" & tag & ")"
+    else: ""),
+    " -> ",
+    dir,
+    ", --path:\"",
+    modPath,
+    "\""
   var missing: seq[string]
   for req in requiresOf(nimble):
     let pkg = packageOf(req)
-    if pkg.toLowerAscii == "nim": continue
+    if pkg.toLowerAscii == "nim":
+      continue
     if c.isLocked(pkg) or pkg.normName == key.normName:
       echo "      requires ", req, "  (in the lock)"
     else:
@@ -300,8 +331,8 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
     removeDir(abs)
     echo "deps: dry run, nothing written (clone removed)"
     return
-  c.lock["items"][key] = %*{"dir": "$deps/" & dir.lastPathPart, "url": url,
-                            "commit": commit, "version": ""}
+  c.lock["items"][key] =
+    %*{"dir": "$deps/" & dir.lastPathPart, "url": url, "commit": commit, "version": ""}
   c.setPathLines(c.pathLines & ("--path:\"" & modPath & "\""))
   c.saveLock
   c.writeCfg
@@ -317,29 +348,43 @@ proc main() =
     dry = false
   for kind, k, v in getopt():
     case kind
-    of cmdArgument: args.add k
+    of cmdArgument:
+      args.add k
     of cmdLongOption, cmdShortOption:
       case k
-      of "root": root = v
-      of "ref": gitRef = v
-      of "dir": dirArg = v
-      of "path": pathArg = v
-      of "dry": dry = true
-      else: fail "unknown option --" & k
-    of cmdEnd: discard
+      of "root":
+        root = v
+      of "ref":
+        gitRef = v
+      of "dir":
+        dirArg = v
+      of "path":
+        pathArg = v
+      of "dry":
+        dry = true
+      else:
+        fail "unknown option --" & k
+    of cmdEnd:
+      discard
   if args.len == 0:
     fail "usage: deps status|sync|check|regen|add <git-url> [--ref:R] [--dir:D] [--path:P] [--dry] [--root:DIR]"
   var c = Ctx(root: absolutePath(root).normalizedPath, mounts: readMounts())
   c.lock = loadLock(c.root)
   case args[0]
-  of "status": c.status
-  of "sync": c.sync
+  of "status":
+    c.status
+  of "sync":
+    c.sync
   of "check":
-    if not c.check: quit 1
-  of "regen": c.regen
+    if not c.check:
+      quit 1
+  of "regen":
+    c.regen
   of "add":
-    if args.len < 2: fail "add needs a git URL"
+    if args.len < 2:
+      fail "add needs a git URL"
     c.add(args[1], gitRef, dirArg, pathArg, dry)
-  else: fail "unknown command " & args[0]
+  else:
+    fail "unknown command " & args[0]
 
 main()

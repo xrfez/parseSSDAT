@@ -37,18 +37,12 @@ jobs:
       - name: Check the lock, nim.cfg and deps/ agree
         run: nim depsCheck
 
-      # nimpretty has no check mode: format to a copy and fail on any diff.
-      - name: Verify code formatting
+      - name: nph, the formatter tformat checks with
         run: |
-          shopt -s globstar nullglob
-          status=0
-          for f in src/**/*.nim tests/**/*.nim bench/**/*.nim tools/**/*.nim; do
-            out="$RUNNER_TEMP/fmt/$f"
-            mkdir -p "$(dirname "$out")"
-            nimpretty --indent:2 --maxLineLen:100 --out:"$out" "$f"
-            diff -u "$f" "$out" || status=1
-          done
-          exit $status
+          curl -fsSL -o "$RUNNER_TEMP/nph.tar.gz" https://github.com/arnetheduck/nph/releases/download/v0.7.0/nph-linux_x64.tar.gz
+          echo "1a01337e704e18471cf5d584547ff82ce92cb54df1e44b25c5027c73cc67479f  $RUNNER_TEMP/nph.tar.gz" | sha256sum --check --strict -
+          mkdir -p "$HOME/.local/bin" && tar -xzf "$RUNNER_TEMP/nph.tar.gz" -C "$HOME/.local/bin" nph
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run the tests (debug)
         run: nim test

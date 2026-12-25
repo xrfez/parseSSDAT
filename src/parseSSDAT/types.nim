@@ -27,17 +27,15 @@ type
     ## number of microseconds for SEG-D, an existing output file. The message
     ## names the value. Problems with the file system are `IOError`.
 
-  DatTime* = object
-    ## A time of day, UTC.
+  DatTime* = object ## A time of day, UTC.
     year*, month*, day*, hour*, minute*, second*: int
     nanosecond*: int
 
-  DatGga* = object
-    ## The GGA sentence captured in the header text.
-    valid*: bool                         ## false when there is none or it does not parse
+  DatGga* = object ## The GGA sentence captured in the header text.
+    valid*: bool ## false when there is none or it does not parse
     latitudeDeg*, longitudeDeg*: float64 ## signed decimal degrees
-    altitudeM*: float64                  ## above the geoid (GGA field 9); 0 when the field is empty
-    geoidSeparationM*: float64           ## GGA field 11; 0 when the field is empty
+    altitudeM*: float64 ## above the geoid (GGA field 9); 0 when the field is empty
+    geoidSeparationM*: float64 ## GGA field 11; 0 when the field is empty
     fixQuality*, satellites*: int
     hdop*: float64
 
@@ -71,7 +69,8 @@ type
     sweepNumber*: int ## the controller's sweep-table entry (16 for a pulse record)
     sweepId*: int64
     sweepChecksum*, paramChecksum*: uint16
-    trigger*: DatTime ## year 2000 + the two stored digits; nanosecond -1 if not below a second
+    trigger*: DatTime
+      ## year 2000 + the two stored digits; nanosecond -1 if not below a second
     phaseMaxDeg*: float64 ## the maximum phase error, byte 16 / 8 degrees: probable
     forceMaxPct*, forceMinPct*, forceAvgPct*: int
       ## The fundamental force over the valid windows of the sweep, as % of the hold-down
@@ -82,12 +81,14 @@ type
       ## distortion is unknown; the average is not reliable in the first firmware.
     limits*: set[DatLimit] ## limits that tripped; what each limit is, is unknown
     statusFlags*: array[4, uint8] ## bytes 28 to 31, raw
-    correlationMagnitude*: int ## bytes 36-37, proportional to the zero-lag correlation: probable
+    correlationMagnitude*: int
+      ## bytes 36-37, proportional to the zero-lag correlation: probable
     correlation*: seq[int8]
       ## The controller's cross-correlation of the reference with the ground force:
       ## 128 values at 2 ms lags from -128 to +126 ms, lag 0 at index 64, scaled so
       ## that lag 0 is -126 (probable). Empty when the record does not store it.
-    heightCm*: int64 ## above the ellipsoid, a fix near the GGA altitude plus geoid separation
+    heightCm*: int64
+      ## above the ellipsoid, a fix near the GGA altitude plus geoid separation
     satellites*: int
     pdop*, hdop*, vdop*: float64
     correctionAgeS*: int
@@ -96,10 +97,9 @@ type
     targetForceLbf*: int ## the drive level times the hold-down weight, in pounds-force
     shotId*, sourceLine*, sourceStation*: int64 ## 0: not given
 
-  DatRawRecord* = object
-    ## One record of the file that is not sample data, as stored.
-    kind*: uint8      ## 0x80 (header), 0x87 (position) or 0x84 (trailer)
-    offset*: int64    ## of its block in the file
+  DatRawRecord* = object ## One record of the file that is not sample data, as stored.
+    kind*: uint8 ## 0x80 (header), 0x87 (position) or 0x84 (trailer)
+    offset*: int64 ## of its block in the file
     bytes*: seq[byte] ## the whole 512-byte block
 
   DatInfo* = object of RootObj
@@ -132,7 +132,7 @@ type
   DatShot* = object of DatInfo
     ## One decoded `.dat` file: its `DatInfo` and the samples, raw counts.
     data*: array[DatChannel, seq[int32]] ## equal lengths
-    records*: seq[DatRawRecord]          ## header, position and trailer records, raw
+    records*: seq[DatRawRecord] ## header, position and trailer records, raw
 
 const
   DatBlockBytes* = 512 ## every record of the file takes one block of this size

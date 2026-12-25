@@ -15,7 +15,7 @@ import std/[os, strutils]
 import parseSSDAT/[decode, types]
 import datsynth
 
-proc refused(data: openArray[byte]; words: openArray[string]; allow = false): string =
+proc refused(data: openArray[byte], words: openArray[string], allow = false): string =
   ## The message of the `DatFormatError` `parseDat` raises for `data`; each of
   ## `words` is in it.
   try:
@@ -26,7 +26,7 @@ proc refused(data: openArray[byte]; words: openArray[string]; allow = false): st
     for w in words:
       doAssert w in e.msg, "'" & w & "' not in: " & e.msg
 
-proc sameShot(a: DatShot; s: SynthDat; ns: int) =
+proc sameShot(a: DatShot, s: SynthDat, ns: int) =
   doAssert a.controllerSerial == s.serial and a.fileNumber == s.fileNumber
   doAssert a.firmware == s.firmware
   doAssert a.trigger == s.trigger, $a.trigger
@@ -39,31 +39,43 @@ proc sameShot(a: DatShot; s: SynthDat; ns: int) =
   doAssert a.sourceLine == s.line and a.sourceStation == s.station
   doAssert a.shotId == s.shotId and a.sourceIndex == s.index
   doAssert a.trailerCounter == s.counter and a.sweepId == s.sweepId
-  doAssert a.records.len == 3 and a.records[0].kind == 0x80 and
-    a.records[1].kind == 0x87 and a.records[2].kind == 0x84
+  doAssert a.records.len == 3 and a.records[0].kind == 0x80 and a.records[1].kind == 0x87 and
+    a.records[2].kind == 0x84
   doAssert a.records[0].bytes.len == 512 and a.records[2].offset > 512
 
 proc main*() =
-
   block roundTrip:
     for ns in [1, 53, 54, 55, 108, 120, 4000, 12000]:
       for last in [-1, 0]:
         for qc in [97, 99, 100]:
-          var s = SynthDat(samples: ns, qcOffset: qc, lastFrames: last, line: 101,
-            station: 202, shotId: 303, index: 4, counter: 55, sweepId: 66,
-            firmware: (if qc == 99: (3, 9) else: (1, 2)))
+          var s = SynthDat(
+            samples: ns,
+            qcOffset: qc,
+            lastFrames: last,
+            line: 101,
+            station: 202,
+            shotId: 303,
+            index: 4,
+            counter: 55,
+            sweepId: 66,
+            firmware: (if qc == 99: (3, 9) else: (1, 2)),
+          )
           let d = synthDat(s)
           doAssert looksLikeDat(d)
           let blocks = d.len div 512
           let multiple = ns mod 54 == 0
-          doAssert blocks == (if multiple and last == 0: ns div 54 + 4 elif multiple:
-            ns div 54 + 3 else: ns div 54 + 4), $(ns, last, blocks)
+          doAssert blocks == (
+            if multiple and last == 0: ns div 54 + 4
+            elif multiple:
+              ns div 54 + 3
+            else: ns div 54 + 4
+          ), $(ns, last, blocks)
           let a = parseDat(d)
           sameShot(a, s, ns)
           doAssert a.qc.raw.len == 240, $(ns, last, qc, blocks)
-          doAssert a.qc.raw[0] == 0x46 and
-            a.qc.raw[3] == 0xE7 and a.qc.raw == d[blockOffset(blocks - 1) + qc ..<
-            blockOffset(blocks - 1) + qc + 240]
+          doAssert a.qc.raw[0] == 0x46 and a.qc.raw[3] == 0xE7 and
+            a.qc.raw ==
+            d[blockOffset(blocks - 1) + qc ..< blockOffset(blocks - 1) + qc + 240]
           doAssert a.records[0].bytes == d[0 ..< 512]
     # the generated samples are the chirp, the same on both sides
     let s = SynthDat(samples: 500)
@@ -77,8 +89,8 @@ proc main*() =
     let a = parseDat(synthDat(s))
     for c in DatChannel:
       doAssert a.data[c] == s.data[c]
-    doAssert a.samples(dcMass)[0] == -8_388_608.0'f32 and a.samples(dcBaseplate)[4] ==
-      8_388_607.0'f32
+    doAssert a.samples(dcMass)[0] == -8_388_608.0'f32 and
+      a.samples(dcBaseplate)[4] == 8_388_607.0'f32
 
   block channelsAreSeparate:
     var s = SynthDat()
@@ -95,11 +107,12 @@ proc main*() =
       var d = synthDat(s)
       let want = parseDat(d)
       let n = d.len div 512
-      proc scramble(d: var seq[byte]; k: int; ranges: openArray[Slice[int]]) =
+      proc scramble(d: var seq[byte], k: int, ranges: openArray[Slice[int]]) =
         for r in ranges:
           for i in r:
             d[blockOffset(k) + i] = byte(0xFF - int(d[blockOffset(k) + i]) + 1) xor 0x5C
         fixChecksum(d, k)
+
       scramble(d, 0, [3 .. 3, 22 .. 31, 34 .. 45, 50 .. 183, 184 .. 279, 503 .. 505])
       scramble(d, 1, [20 .. 20, 21 .. 134, 152 .. 165])
       scramble(d, n - 1, [20 .. 29, 54 .. qc - 1])
@@ -110,14 +123,37 @@ proc main*() =
       doAssert a.qc.raw.len == 240
 
   block timeAndHeader:
-    doAssert posixTime(DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 5,
-      second: 6, nanosecond: 789_000_000)) == 981173106.789
+    doAssert posixTime(
+      DatTime(
+        year: 2001,
+        month: 2,
+        day: 3,
+        hour: 4,
+        minute: 5,
+        second: 6,
+        nanosecond: 789_000_000,
+      )
+    ) == 981173106.789
     doAssert posixTime(DatTime(year: 1970, month: 1, day: 1)) == 0.0
     doAssert posixTime(DatTime(year: 2000, month: 3, day: 1)) == 951868800.0
-    doAssert posixTime(DatTime(year: 2024, month: 12, day: 31, hour: 23, minute: 59,
-      second: 59)) == 1735689599.0
-    let a = parseDat(synthDat(SynthDat(trigger: DatTime(year: 2024, month: 2, day: 29,
-      hour: 23, minute: 59, second: 60, nanosecond: 999_999_999))))
+    doAssert posixTime(
+      DatTime(year: 2024, month: 12, day: 31, hour: 23, minute: 59, second: 59)
+    ) == 1735689599.0
+    let a = parseDat(
+      synthDat(
+        SynthDat(
+          trigger: DatTime(
+            year: 2024,
+            month: 2,
+            day: 29,
+            hour: 23,
+            minute: 59,
+            second: 60,
+            nanosecond: 999_999_999,
+          )
+        )
+      )
+    )
     doAssert a.trigger.second == 60 and a.trigger.nanosecond == 999_999_999
     # the length of the shot
     doAssert parseDat(synthDat(SynthDat(samples: 77))).len == 77
@@ -126,23 +162,33 @@ proc main*() =
     let a = parseDat(synthDat(SynthDat()))
     doAssert a.gga.valid and a.gga.latitudeDeg == 12.0 + 30.5 / 60 and
       a.gga.longitudeDeg == (45.0 + 30.25 / 60) and a.gga.altitudeM == 100.0 and
-      a.gga.geoidSeparationM == 10.0 and a.gga.fixQuality == 1 and
-      a.gga.satellites == 8 and a.gga.hdop == 0.9
+      a.gga.geoidSeparationM == 10.0 and a.gga.fixQuality == 1 and a.gga.satellites == 8 and
+      a.gga.hdop == 0.9
     doAssert a.fix.latitudeDeg == 12.0 + 30.5 / 60 and
       a.fix.longitudeDeg == 45.0 + 30.25 / 60 and a.fix.heightDm == 1234 and
       a.fix.fixQuality == 2 and a.fix.satellites == 9 and a.fix.hdop == 1.1
-    let b = parseDat(synthDat(SynthDat(fixLat: (33, 15_000_000, 'S'),
-      fixLon: (120, 0, 'W'),
-      text: "9600 bps;$GNGGA,010203.00,3315.000000,S,12000.500000,W,2,10,1.5,-5.5,M,2.0,M,,*hh\r\n")))
+    let b = parseDat(
+      synthDat(
+        SynthDat(
+          fixLat: (33, 15_000_000, 'S'),
+          fixLon: (120, 0, 'W'),
+          text:
+            "9600 bps;$GNGGA,010203.00,3315.000000,S,12000.500000,W,2,10,1.5,-5.5,M,2.0,M,,*hh\r\n",
+        )
+      )
+    )
     doAssert b.fix.latitudeDeg == -33.25 and b.fix.longitudeDeg == -120.0
     doAssert b.gga.valid and b.gga.latitudeDeg == -33.25 and
       b.gga.longitudeDeg < -120.008 and b.gga.altitudeM == -5.5
     # another hemisphere letter: NaN, not an error
     let c = parseDat(synthDat(SynthDat(fixLat: (33, 15_000_000, 'X'))))
-    doAssert c.fix.latitudeDeg != c.fix.latitudeDeg and c.fix.longitudeDeg == (45.0 + 30.25 / 60)
+    doAssert c.fix.latitudeDeg != c.fix.latitudeDeg and
+      c.fix.longitudeDeg == (45.0 + 30.25 / 60)
     # out of range
-    let e = parseDat(synthDat(SynthDat(fixLat: (91, 0, 'N'), fixLon: (10, 70_000_000, 'E'))))
-    doAssert e.fix.latitudeDeg != e.fix.latitudeDeg and e.fix.longitudeDeg != e.fix.longitudeDeg
+    let e =
+      parseDat(synthDat(SynthDat(fixLat: (91, 0, 'N'), fixLon: (10, 70_000_000, 'E'))))
+    doAssert e.fix.latitudeDeg != e.fix.latitudeDeg and
+      e.fix.longitudeDeg != e.fix.longitudeDeg
 
   block ggaParser:
     doAssert not parseGga("").valid and not parseGga("no sentence here").valid
@@ -154,7 +200,9 @@ proc main*() =
     doAssert not parseGga("$GPGGA,010203.00,nan.5,N,04530.25,E,1,8,0.9,1.0,M,1.0,M").valid
     doAssert not parseGga("GPGGA,010203.00,1230.5,N,04530.25,E,1,8").valid # no `$`
     # a bad sentence first, a good one after it
-    let g = parseGga("$GPGGA,x,1230.5,N,04530.25,E,1,8\r\n$GPGGA,0,1230.5,N,04530.25,E,1,8\r\n")
+    let g = parseGga(
+      "$GPGGA,x,1230.5,N,04530.25,E,1,8\r\n$GPGGA,0,1230.5,N,04530.25,E,1,8\r\n"
+    )
     doAssert g.valid and g.satellites == 8 and g.altitudeM == 0 and g.hdop == 0
     let h = parseGga("$GPGGA,010203.00,0000.0,N,00000.0,E,1,,,,M,,M,,*00")
     doAssert h.valid and h.latitudeDeg == 0 and h.satellites == 0
@@ -187,7 +235,8 @@ proc main*() =
     discard refused(text, [word])
     doAssert not looksLikeDat(newSeq[byte](0)) and not looksLikeDat(segy) and
       not looksLikeDat(segd) and not looksLikeDat(text) and
-      not looksLikeDat(newSeq[byte](512)) and not looksLikeDat(synthDat(SynthDat())[0 ..< 511])
+      not looksLikeDat(newSeq[byte](512)) and
+      not looksLikeDat(synthDat(SynthDat())[0 ..< 511])
     var d = synthDat(SynthDat())
     doAssert looksLikeDat(d[0 ..< 512]) and looksLikeDat(d)
     # the first block of another kind, or a damaged header
@@ -273,8 +322,10 @@ proc main*() =
       result = d
       result[blockOffset(k)] = byte(length and 0xFF)
       result[blockOffset(k) + 1] = byte(length shr 8)
+
     for length in [511, 18, 0, 65535, 4096]:
-      discard refused(withLength(3, length), ["block 4 of 7", "record length " & $length])
+      discard
+        refused(withLength(3, length), ["block 4 of 7", "record length " & $length])
       discard refused(withLength(0, length), ["not a .dat"])
     # lengths that pass the checksum (the sum is fixed) but are wrong for the kind
     for length in [504, 495, 20, 19]:
@@ -301,8 +352,10 @@ proc main*() =
       for i in 0 .. 3:
         result[46 + i] = byte((v shr (8 * (3 - i))) and 0xFF)
       fixChecksum(result, 0)
+
     discard refused(withSamples(0), ["announces 0 samples"])
-    discard refused(withSamples(217), ["announces 217 samples", "more than its 7 blocks"])
+    discard
+      refused(withSamples(217), ["announces 217 samples", "more than its 7 blocks"])
     discard refused(withSamples(0xFFFFFFFF'i64), ["more than its 7 blocks"])
     discard refused(withSamples(199), ["hold more than the 199 samples"])
     discard refused(withSamples(216), ["hold 200 samples", "announces 216"])
@@ -311,8 +364,16 @@ proc main*() =
   block blockCounts:
     ## An absurd block count is refused at once, and nothing large is allocated.
     let d = synthDat(SynthDat(samples: 200))
-    for count in [0'i64, 1, 2, 0xFFFFFFFF'i64, 0x7FFFFFFF, 1 shl 20, (64 shl 20) div 512,
-        (64 shl 20) div 512 - 1]:
+    for count in [
+      0'i64,
+      1,
+      2,
+      0xFFFFFFFF'i64,
+      0x7FFFFFFF,
+      1 shl 20,
+      (64 shl 20) div 512,
+      (64 shl 20) div 512 - 1,
+    ]:
       var e = d
       for i in 0 .. 3:
         e[16 + i] = byte((count shr (8 * i)) and 0xFF)
@@ -353,8 +414,9 @@ proc main*() =
   block incomplete:
     for zero in [false, true]:
       for cut in [3, 5, 6]:
-        let s = SynthDat(samples: 200, truncateAfter: cut, zeroBlockAtCut: zero,
-          sweepId: 5, shotId: 6)
+        let s = SynthDat(
+          samples: 200, truncateAfter: cut, zeroBlockAtCut: zero, sweepId: 5, shotId: 6
+        )
         let d = synthDat(s)
         let words = "the file holds " & $cut & " of the 7 blocks its header announces"
         try:
@@ -389,7 +451,8 @@ proc main*() =
         discard parseDat(d, allowIncomplete = true)
         doAssert false
       except DatIncompleteError as e:
-        doAssert "no samples were recorded" in e.msg and "2 of the 7 blocks" in e.msg, e.msg
+        doAssert "no samples were recorded" in e.msg and "2 of the 7 blocks" in e.msg,
+          e.msg
 
   block cutPartBlock:
     var d = synthDat(SynthDat(samples: 200))
@@ -456,8 +519,18 @@ proc main*() =
         doAssert a.len == ns and a.complete
 
   block qcRecord:
-    let s = SynthDat(samples: 100, crew: 9, vibrator: 77, sweepNumber: 16, sweepId: 123456,
-      sweepChecksum: 0xBEEF, paramChecksum: 0xCAFE, shotId: 31, line: 41, station: 51)
+    let s = SynthDat(
+      samples: 100,
+      crew: 9,
+      vibrator: 77,
+      sweepNumber: 16,
+      sweepId: 123456,
+      sweepChecksum: 0xBEEF,
+      paramChecksum: 0xCAFE,
+      shotId: 31,
+      line: 41,
+      station: 51,
+    )
     for qc in [97, 99, 100]:
       var s2 = s
       s2.qcOffset = qc
@@ -465,8 +538,16 @@ proc main*() =
       doAssert a.qc.valid and a.qc.crew == 9 and a.qc.vibratorId == 77
       doAssert a.qc.sweepNumber == 16 and a.qc.sweepId == 123456
       doAssert a.qc.sweepChecksum == 0xBEEF and a.qc.paramChecksum == 0xCAFE
-      doAssert a.qc.trigger == DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 5,
-        second: 7, nanosecond: 790_000_000), $a.qc.trigger
+      doAssert a.qc.trigger ==
+        DatTime(
+          year: 2001,
+          month: 2,
+          day: 3,
+          hour: 4,
+          minute: 5,
+          second: 7,
+          nanosecond: 790_000_000,
+        ), $a.qc.trigger
       doAssert a.qc.shotId == 31 and a.qc.sourceLine == 41 and a.qc.sourceStation == 51
       doAssert a.qc.raw.len == 240 and a.qc.raw[2] == 0 and a.qc.raw[3] == 0xE7
       # the serial and the vibrator ID are different numbers
@@ -477,20 +558,23 @@ proc main*() =
     doAssert n.sweepId == 5 and n.controllerSerial == 4321
     # a QC trigger that is not a time is kept as stored (nanoseconds -1)
     var odd = SynthDat(samples: 100)
-    odd.qcTrigger = DatTime(year: 2030, month: 13, day: 40, hour: 25, minute: 61,
-      second: 62, nanosecond: 5)
+    odd.qcTrigger = DatTime(
+      year: 2030, month: 13, day: 40, hour: 25, minute: 61, second: 62, nanosecond: 5
+    )
     let o = parseDat(synthDat(odd))
     doAssert o.qc.valid and o.qc.trigger.month == 13 and o.qc.trigger.year == 2030
 
   block ggaOverflow:
     ## A GGA quality or satellite field of many digits is not a number that fits: the
     ## sentence does not parse, and nothing overflows, whichever way the file is read.
-    for text in ["9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E," &
+    for text in [
+      "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E," &
         "99999999999999999999,8,0.9,100.0,M,10.0,M,,*hh\r\n",
-        "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E,1," &
+      "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E,1," &
         "9999999999999999999999999,0.9,100.0,M,10.0,M,,*hh\r\n",
-        "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E,1234567,8,0.9,1.0,M,,M\r\n",
-        "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E,1,1234567,0.9,1.0,M,,M\r\n"]:
+      "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E,1234567,8,0.9,1.0,M,,M\r\n",
+      "9600 bps;$GPGGA,040506.00,1230.500000,N,04530.250000,E,1,1234567,0.9,1.0,M,,M\r\n",
+    ]:
       let d = synthDat(SynthDat(samples: 60, text: text))
       doAssert not parseDat(d).gga.valid
       var shot: DatShot
@@ -504,9 +588,17 @@ proc main*() =
     let dir = getTempDir() / ("ssdat-gga-" & $getCurrentProcessId())
     createDir(dir)
     try:
-      writeFile(dir / "g.dat", cast[string](synthDat(SynthDat(samples: 60,
-          text: "9600 bps;$GPGGA,040506.00,1230.5,N,04530.25,E," &
-          "99999999999999999999,8,0.9,1.0,M,,M\r\n"))))
+      writeFile(
+        dir / "g.dat",
+        cast[string](synthDat(
+          SynthDat(
+            samples: 60,
+            text:
+              "9600 bps;$GPGGA,040506.00,1230.5,N,04530.25,E," &
+              "99999999999999999999,8,0.9,1.0,M,,M\r\n",
+          )
+        )),
+      )
       doAssert not readDatInfo(dir / "g.dat").gga.valid
     finally:
       removeDir(dir)
@@ -517,12 +609,34 @@ proc main*() =
     for i in 0 ..< 128:
       corr[i] = int8((i * 37) mod 256 - 128)
     corr[64] = -126
-    var s = SynthDat(samples: 100, crew: 9, vibrator: 77, sweepNumber: 16, sweepId: 123456,
-      sweepChecksum: 0xBEEF, paramChecksum: 0xCAFE, shotId: 31, line: 41, station: 51,
-      phaseByte: 13, forceMax: 66, forceMin: 55, forceAvg: 60, thdMax: 12, thdAvg: 5,
-      status: [3'u8, 4, 5, 0b01010], corrMagnitude: 54321, corr: corr, heightCm: 4_000_000_000'i64,
-      qcSatellites: 12, dops: [21, 11, 18], correctionAge: 7, stiffness: [255, 100, 200],
-      viscosity: [80, 30, 50], targetForce: 54321)
+    var s = SynthDat(
+      samples: 100,
+      crew: 9,
+      vibrator: 77,
+      sweepNumber: 16,
+      sweepId: 123456,
+      sweepChecksum: 0xBEEF,
+      paramChecksum: 0xCAFE,
+      shotId: 31,
+      line: 41,
+      station: 51,
+      phaseByte: 13,
+      forceMax: 66,
+      forceMin: 55,
+      forceAvg: 60,
+      thdMax: 12,
+      thdAvg: 5,
+      status: [3'u8, 4, 5, 0b01010],
+      corrMagnitude: 54321,
+      corr: corr,
+      heightCm: 4_000_000_000'i64,
+      qcSatellites: 12,
+      dops: [21, 11, 18],
+      correctionAge: 7,
+      stiffness: [255, 100, 200],
+      viscosity: [80, 30, 50],
+      targetForce: 54321,
+    )
     for qc in [97, 99, 100]:
       s.qcOffset = qc
       let q = parseDat(synthDat(s)).qc
@@ -535,14 +649,22 @@ proc main*() =
       doAssert q.limits == {dlM, dlF} and q.statusFlags == [3'u8, 4, 5, 0b01010]
       doAssert q.correlationMagnitude == 54321 and q.correlation == corr
       doAssert q.heightCm == 4_000_000_000'i64 and q.satellites == 12
-      doAssert q.pdop == 2.1 and q.hdop == 1.1 and q.vdop == 1.8 and q.correctionAgeS == 7
+      doAssert q.pdop == 2.1 and q.hdop == 1.1 and q.vdop == 1.8 and
+        q.correctionAgeS == 7
       doAssert q.stiffness == (255, 100, 200) and q.viscosity == (80, 30, 50)
       doAssert q.targetForceLbf == 54321
       doAssert q.shotId == 31 and q.sourceLine == 41 and q.sourceStation == 51
     # the limit letters, one bit each
-    for (bits, want) in [(0b00001'u8, {dlT}), (0b00010'u8, {dlM}), (0b00100'u8, {dlV}),
-        (0b01000'u8, {dlF}), (0b10000'u8, {dlR}), (0'u8, {}), (0b11111'u8, {dlT, dlM, dlV,
-        dlF, dlR}), (0b11100000'u8, {})]:
+    for (bits, want) in [
+      (0b00001'u8, {dlT}),
+      (0b00010'u8, {dlM}),
+      (0b00100'u8, {dlV}),
+      (0b01000'u8, {dlF}),
+      (0b10000'u8, {dlR}),
+      (0'u8, {}),
+      (0b11111'u8, {dlT, dlM, dlV, dlF, dlR}),
+      (0b11100000'u8, {}),
+    ]:
       s.status[3] = bits
       doAssert parseDat(synthDat(s)).qc.limits == want, $bits
     # a series that is not stored: no values, magnitude 0
@@ -567,7 +689,9 @@ proc main*() =
     let s = SynthDat(samples: 60, serial: 0xFFFF_FFFF, fileNumber: 0xFFFF_FFFF)
     let a = parseDat(synthDat(s))
     doAssert a.controllerSerial == 0xFFFF_FFFF and a.fileNumber == 0xFFFF_FFFF
-    doAssert datFileStem(a).startsWith("5_".repeat(0) & $(0xFFFF_FFFF'i64 mod 10_000_000_000'i64))
+    doAssert datFileStem(a).startsWith(
+      "5_".repeat(0) & $(0xFFFF_FFFF'i64 mod 10_000_000_000'i64)
+    )
     var d = synthDat(SynthDat(samples: 60))
     for ns in [0x7FFF_FFFF'i64, 0x8000_0000'i64, 0xFFFF_FFFF'i64, 1_000_000_000]:
       var e = d
@@ -580,8 +704,10 @@ proc main*() =
       var e = d
       e[496] = byte(sec)
       fixChecksum(e, 0)
-      if ok: discard parseDat(e)
-      else: discard refused(e, ["trigger time is not a valid date"])
+      if ok:
+        discard parseDat(e)
+      else:
+        discard refused(e, ["trigger time is not a valid date"])
 
   block interval:
     let d = synthDat(SynthDat(samples: 60))
@@ -598,18 +724,35 @@ proc main*() =
   block fileStem:
     let a = parseDat(synthDat(SynthDat(samples: 60)))
     doAssert datFileStem(a) == "4321_20010203T040506.789000000Z", datFileStem(a)
-    let b = parseDat(synthDat(SynthDat(samples: 60, serial: 7, noQc: true,
-      trigger: DatTime(year: 2024, month: 12, day: 31, hour: 23, minute: 59, second: 59,
-      nanosecond: 5))))
+    let b = parseDat(
+      synthDat(
+        SynthDat(
+          samples: 60,
+          serial: 7,
+          noQc: true,
+          trigger: DatTime(
+            year: 2024,
+            month: 12,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 59,
+            nanosecond: 5,
+          ),
+        )
+      )
+    )
     doAssert datFileStem(b) == "0007_20241231T235959.000000005Z"
     # a serial of 2^31 and above is a number too; a wide one gives a wide stem
     let wide = parseDat(synthDat(SynthDat(samples: 60, serial: 0xFFFF_FFFF)))
     doAssert datFileStem(wide).startsWith("4294967295_2001")
-    doAssert datFileStem(parseDat(synthDat(SynthDat(samples: 60, serial: 99999)))).startsWith(
-      "99999_2001")
-    doAssert datFileStem(parseDat(synthDat(SynthDat(samples: 60, serial: 12)))).startsWith(
-      "0012_2001")
-    doAssert datFileStem(parseDatInfo(synthDat(SynthDat(samples: 60)))) == datFileStem(a)
+    doAssert datFileStem(parseDat(synthDat(SynthDat(samples: 60, serial: 99999))))
+      .startsWith("99999_2001")
+    doAssert datFileStem(parseDat(synthDat(SynthDat(samples: 60, serial: 12))))
+      .startsWith("0012_2001")
+    doAssert datFileStem(parseDatInfo(synthDat(SynthDat(samples: 60)))) == datFileStem(
+      a
+    )
     for c in datFileStem(a):
       doAssert c notin {':', '\\', '/', '*', '?', '"', '<', '>', '|', ' '}
     # sorts by controller, then time
@@ -627,18 +770,27 @@ proc main*() =
     doAssertRaises(ValueError):
       discard broken.groundForce
 
-
   block info:
     ## `parseDatInfo` gives what a file list needs from three blocks.
-    let s = SynthDat(samples: 300, line: 11, station: 12, shotId: 13, index: 4,
-      sweepId: 15, counter: 16, vibrator: 21, crew: 2)
+    let s = SynthDat(
+      samples: 300,
+      line: 11,
+      station: 12,
+      shotId: 13,
+      index: 4,
+      sweepId: 15,
+      counter: 16,
+      vibrator: 21,
+      crew: 2,
+    )
     let d = synthDat(s)
     let full = parseDat(d)
     let i = parseDatInfo(d)
     doAssert i.complete and i.incompleteWhy == "" and i.samples == 300 and
       i.declaredSamples == 300 and i.blocks == d.len div 512
-    doAssert i.controllerSerial == 4321 and i.fileNumber == 7001 and
-      i.firmware == (1, 2) and i.trigger == full.trigger
+    doAssert i.controllerSerial == 4321 and i.fileNumber == 7001 and i.firmware == (
+      1, 2
+    ) and i.trigger == full.trigger
     doAssert i.sampleIntervalUs == 1000 and i.gga == full.gga and i.fix == full.fix
     doAssert i.sourceLine == 11 and i.sourceStation == 12 and i.shotId == 13 and
       i.sourceIndex == 4 and i.sweepId == 15 and i.trailerCounter == 16
@@ -657,7 +809,8 @@ proc main*() =
     for zero in [false, true]:
       let c = synthDat(SynthDat(samples: 200, truncateAfter: 4, zeroBlockAtCut: zero))
       let ci = parseDatInfo(c)
-      doAssert not ci.complete and "4 of the 7 blocks" in ci.incompleteWhy, ci.incompleteWhy
+      doAssert not ci.complete and "4 of the 7 blocks" in ci.incompleteWhy,
+        ci.incompleteWhy
       doAssert ci.samples == 108 and ci.declaredSamples == 200 and not ci.qc.valid
       doAssert ci.controllerSerial == 4321 and ci.trigger == full.trigger
     # cut right after the position record: flagged, no samples, not an error
@@ -670,7 +823,8 @@ proc main*() =
       discard parseDatInfo(synthDat(SynthDat(samples: 200))[0 ..< 300])
     # damage in the blocks it reads is found; in the others it is not (parseDat finds it)
     var e = d
-    e[blockOffset(d.len div 512 - 1) + 40] = e[blockOffset(d.len div 512 - 1) + 40] xor 1
+    e[blockOffset(d.len div 512 - 1) + 40] =
+      e[blockOffset(d.len div 512 - 1) + 40] xor 1
     doAssertRaises(DatFormatError):
       discard parseDatInfo(e)
     e = d
@@ -689,8 +843,16 @@ proc main*() =
     var s: DatShot
     var files: seq[seq[byte]] = @[]
     for i in 0 ..< 6:
-      files.add synthDat(SynthDat(samples: 400 + i * 7 mod 50, fileNumber: 100 + i,
-        sweepId: i, line: i, noQc: i == 3, qcOffset: [97, 99, 100][i mod 3]))
+      files.add synthDat(
+        SynthDat(
+          samples: 400 + i * 7 mod 50,
+          fileNumber: 100 + i,
+          sweepId: i,
+          line: i,
+          noQc: i == 3,
+          qcOffset: [97, 99, 100][i mod 3],
+        )
+      )
     files.add synthDat(SynthDat(samples: 200, truncateAfter: 4))
     files.add synthDat(SynthDat(samples: 10))
     for round in 0 ..< 2:
@@ -760,11 +922,13 @@ proc main*() =
       let bytes = synthDat(SynthDat(samples: 3000, line: 4, station: 5))
       writeFile(dir / "b.dat", cast[string](bytes))
       let info = readDatInfo(dir / "b.dat")
-      doAssert info.qc == parseDatInfo(bytes).qc and info.complete and info.samples == 3000
+      doAssert info.qc == parseDatInfo(bytes).qc and info.complete and
+        info.samples == 3000
       doAssert info.sourceLine == 4 and info.controllerSerial == 4321
       doAssert readDatInfo(dir / "b.dat", sampleIntervalUs = 500).sampleIntervalUs == 500
-      writeFile(dir / "c.dat", cast[string](synthDat(SynthDat(samples: 200,
-        truncateAfter: 4))))
+      writeFile(
+        dir / "c.dat", cast[string](synthDat(SynthDat(samples: 200, truncateAfter: 4)))
+      )
       doAssert not readDatInfo(dir / "c.dat").complete
       writeFile(dir / "e.dat", "tiny")
       doAssertRaises(DatFormatError):

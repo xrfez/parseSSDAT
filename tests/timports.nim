@@ -11,7 +11,7 @@ import std/[os, strutils, sequtils]
 
 const
   srcDir = currentSourcePath().parentDir.parentDir / "src"
-  segModule = "toseg.nim"     ## the one module that may import parseSEG
+  segModule = "toseg.nim" ## the one module that may import parseSEG
   umbrella = "parseSSDAT.nim" ## the one module that may import `toseg`
 
 proc statements(text: string): seq[string] =
@@ -41,8 +41,10 @@ proc moduleNames(text: string): seq[string] =
     var item = ""
     var items: seq[string] = @[]
     for c in body:
-      if c == '[': inc depth
-      elif c == ']': dec depth
+      if c == '[':
+        inc depth
+      elif c == ']':
+        dec depth
       if c == ',' and depth == 0:
         items.add item
         item = ""
@@ -53,11 +55,13 @@ proc moduleNames(text: string): seq[string] =
       let one = it.strip.replace("\"", "")
       let open = one.find('[')
       if open < 0:
-        if one.len > 0: result.add one
+        if one.len > 0:
+          result.add one
       else:
         let prefix = one[0 ..< open]
         for inner in one[open + 1 ..< one.rfind(']')].split(','):
-          if inner.strip.len > 0: result.add prefix & inner.strip
+          if inner.strip.len > 0:
+            result.add prefix & inner.strip
 
 proc problems(file, text: string): seq[string] =
   ## The imports of module `file` (a file name) that the package's rules forbid.
@@ -75,7 +79,6 @@ proc problems(file, text: string): seq[string] =
       result.add file & " imports " & imp
 
 proc main*() =
-
   block packageImports:
     var found: seq[string] = @[]
     var count = 0
@@ -87,22 +90,29 @@ proc main*() =
     doAssert found.len == 0, "import rule broken:\n  " & found.join("\n  ")
 
   block checkerCatchesViolations:
-    let bad = "import std/[os, strutils]\nimport ../ui/imgui/app, parseSEG/model/keytypes\n" &
+    let bad =
+      "import std/[os, strutils]\nimport ../ui/imgui/app, parseSEG/model/keytypes\n" &
       "import\n  ./types,\n  strutils,\n  imguin/cimgui\nfrom ../x import y\n"
     let found = problems("decode.nim", bad)
     doAssert found.len == 5, $found # ../ui, parseSEG here, strutils, imguin, ../x
-    doAssert found.anyIt("parseSEG/model/keytypes" in it) and found.anyIt("strutils" in it)
+    doAssert found.anyIt("parseSEG/model/keytypes" in it) and
+      found.anyIt("strutils" in it)
     # parseSEG is for toseg.nim only; std groups and own modules are fine
-    doAssert problems("toseg.nim", "import std/[math, strutils]\nimport parseSEG\n" &
-      "import ./[decode, types], parseSSDAT/types\n").len == 0
+    doAssert problems(
+      "toseg.nim",
+      "import std/[math, strutils]\nimport parseSEG\n" &
+        "import ./[decode, types], parseSSDAT/types\n",
+    ).len == 0
     doAssert problems("decode.nim", "import parseSEG\n").len == 1
-    doAssert problems("decode.nim", "from parseSEG/model/keytypes import TraceKeys\n").len == 1
+    doAssert problems("decode.nim", "from parseSEG/model/keytypes import TraceKeys\n").len ==
+      1
     # toseg is imported by the umbrella module only
     doAssert problems("types.nim", "import ./toseg\n").len == 1
     doAssert problems("decode.nim", "import parseSSDAT/toseg\n").len == 1
     doAssert problems("decode.nim", "import ./[types, toseg]\n").len == 1
-    doAssert problems("parseSSDAT.nim", "import parseSSDAT/[types, decode, toseg]\n" &
-      "export types\n").len == 0
+    doAssert problems(
+      "parseSSDAT.nim", "import parseSSDAT/[types, decode, toseg]\n" & "export types\n"
+    ).len == 0
     # the umbrella module is imported by none of them
     doAssert problems("decode.nim", "import parseSSDAT\n").len == 1
     doAssert problems("decode.nim", "include ../parseSSDAT\n").len == 1

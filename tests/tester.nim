@@ -69,7 +69,8 @@ const project = "parseSSDAT" ## names the cache and temporary folders
 type
   Test = object
     name, file: string
-    log, failLog, compileLog: string ## failLog: the first run's log, when there was a second
+    log, failLog, compileLog: string
+      ## failLog: the first run's log, when there was a second
     display, alone, notWindows: bool
 
   Running = object
@@ -258,7 +259,8 @@ proc main() =
     dir = currentSourcePath().parentDir
     # Two checkouts with one cache folder would compile over and run each other's programs.
     runTag = hash(dir & "\n" & flags).toHex
-    cache = getEnv("XDG_CACHE_HOME", getTempDir()) / "nim" / (project & "-tests-" & runTag)
+    cache =
+      getEnv("XDG_CACHE_HOME", getTempDir()) / "nim" / (project & "-tests-" & runTag)
     runDir = runFolder(cache, getCurrentProcessId())
     nim = getCurrentCompilerExe()
     xvfb =
@@ -284,7 +286,7 @@ proc main() =
     )
   tests.sort(
     proc(a, b: Test): int =
-    cmp(a.name, b.name)
+      cmp(a.name, b.name)
   )
   for n in names:
     if not tests.anyIt(it.name == n):

@@ -32,15 +32,16 @@ proc startByHand(checkout: string, args: openArray[string]): Process =
   ## where its compiler cache goes.
   startProcess(
     getCurrentCompilerExe(),
-    args = @[
-      "c",
-      "-r",
-      "--skipParentCfg", # wherever the temporary directory lies
-      "--hints:off",
-      "--warnings:off",
-      "-o:" & checkout / "tests" / "tester".addFileExt(ExeExt),
-      checkout / "tests" / "tester.nim",
-    ] & @args,
+    args =
+      @[
+        "c",
+        "-r",
+        "--skipParentCfg", # wherever the temporary directory lies
+        "--hints:off",
+        "--warnings:off",
+        "-o:" & checkout / "tests" / "tester".addFileExt(ExeExt),
+        checkout / "tests" / "tester.nim",
+      ] & @args,
     options = {poStdErrToStdOut},
   )
 
@@ -141,7 +142,8 @@ proc killedTester(checkout, state: string): string =
 proc startOnOldRun(checkout, cache: string): (string, int) =
   ## Runs tsame.nim. On POSIX the tester finds a run folder with its own process id: the shell
   ## makes it and then becomes the tester.
-  let run = quoteShell(checkout / "tests" / "tester".addFileExt(ExeExt)) & " tsame --once"
+  let run =
+    quoteShell(checkout / "tests" / "tester".addFileExt(ExeExt)) & " tsame --once"
   when defined(windows):
     execCmdEx(run)
   else:
@@ -152,9 +154,8 @@ proc checkSideBySide(checkout, state: string) =
   ## Two testers in one checkout, after a killed one; then what the next run removes.
   # The first is of a process of the system: it lives, and asking about it is refused. The
   # others are no tester's.
-  const kept = [
-    (when defined(windows): "run-4" else: "run-1"), "run-notes", "run-99999999999"
-  ]
+  const kept =
+    [(when defined(windows): "run-4" else: "run-1"), "run-notes", "run-99999999999"]
   writeKeep(checkout)
   let left = killedTester(checkout, state)
   let cache = left.parentDir.parentDir
@@ -204,7 +205,8 @@ proc checkLeftOut(checkout: string) =
     ("--no-display", "2 of 2"), ("--no-timing", "1 of 1"), ("--only-timing", "1 of 1")
   ]:
     let (o, code) = tester(checkout, option)
-    doAssert code == 0 and count & " passed" in o, option & " (exit " & $code & "):\n" & o
+    doAssert code == 0 and count & " passed" in o,
+      option & " (exit " & $code & "):\n" & o
     doAssert not completed(o), option & " claims a complete run:\n" & o
   # Written only now: it is never run, so no window opens.
   writeFile(tests / "tscreen.nim", "## Needs display: a throwaway file\n")
@@ -377,7 +379,8 @@ proc main() =
     let secondRun = runFolders(caches[0])
     doAssert secondRun.len == 1, "an old run's logs were kept: " & $secondRun
     doAssert fileExists(secondRun[0] / "tflaky.log"), $secondRun
-    doAssert not fileExists(secondRun[0] / "tflaky.fail.log"), "a stale failure log was kept"
+    doAssert not fileExists(secondRun[0] / "tflaky.fail.log"),
+      "a stale failure log was kept"
     checkNothingShared(state)
     for n in ["ta", "tb", "tflaky"]: # done with; the runs below take every file
       removeFile(tests / n & ".nim")
