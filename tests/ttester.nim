@@ -9,7 +9,7 @@
 ## "All test files completed." ends a run of every file that passed, and no other; a later run
 ## removes the logs of the one before; programs are removed with their tester, and so are the
 ## compiler's build lists for them; without XDG_CACHE_HOME the cache lies in the user's own cache
-## folder. What runners do to each other is in ttesterpairs.nim, what the tasks of config.nims
+## folder; the tests are told how many files run at once. What runners do to each other is in ttesterpairs.nim, what the tasks of config.nims
 ## add is in ttasks.nim.
 ##
 ## Seen to fail: with the last line printed for a named run, or with failures, or by
@@ -19,7 +19,7 @@
 ## with the last line printed for a run that an option narrowed; with a helper file taken for a
 ## test; without the SKIP line; with the error of a directory's or a program's removal not
 ## caught; with the hung file not killed; with one tester's failed build reported while the other
-## still compiled; with the error of the last removal not caught, which hid the check that failed.
+## still compiled; without NIM_TEST_JOBS; with the error of the last removal not caught, which hid the check that failed.
 
 import std/[algorithm, monotimes, os, osproc, sequtils, streams, strutils, times]
 
@@ -29,6 +29,15 @@ proc tester(checkout, args: string): (string, int) =
 
 proc completed(output: string): bool =
   "All test files completed." in output
+
+proc wholeOutput(p: Process): string =
+  ## Everything `p` prints, to the end. Not `readAll`: that stops at a short read, and on
+  ## Windows a pipe gives what is there.
+  while true:
+    let part = p.outputStream.readStr(4096)
+    if part.len == 0:
+      break
+    result.add part
 
 proc buildTesters(checkouts: openArray[string]) =
   ## Builds the tester of each of `checkouts` as one does by hand, all at the same time.
@@ -48,7 +57,7 @@ proc buildTesters(checkouts: openArray[string]) =
     )
   var failed: seq[string]
   for p in running:
-    let output = p.outputStream.readAll
+    let output = wholeOutput(p)
     if p.waitForExit != 0:
       failed.add output
     p.close
@@ -123,13 +132,17 @@ import spacemod
 doAssert spaced() == 7
 let flags = parseCmdLine(getEnv("NIM_TEST_FLAGS"))
 doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
+doAssert getEnv("NIM_TEST_JOBS") == "3", getEnv("NIM_TEST_JOBS")
 """,
   )
-  # Records the temporary directory its compile saw (TMPDIR, read at compile time).
+  # Records the temporary directory its compile saw (TMPDIR, read at compile time). Each test
+  # file writes to a file of its own name: on Windows two programs that append to one file at the
+  # same time can lose a line.
   const compiled = """
 const compileTmp = getEnv("TMPDIR")
 block:
-  let f = open(getEnv("FX_STATE") / "cdirs", fmAppend)
+  let own = currentSourcePath().extractFilename
+  let f = open(getEnv("FX_STATE") / "cdirs" / own, fmAppend)
   f.writeLine compileTmp
   f.close
 """
@@ -145,7 +158,7 @@ let t = getTempDir()
 doAssert toSeq(walkDir(t)).len == 0, "temporary directory not empty: " & t
 writeFile(t / "probe", "x")
 for (name, line) in [("dirs", t), ("programs", getAppFilename())]:
-  let f = open(getEnv("FX_STATE") / name, fmAppend)
+  let f = open(getEnv("FX_STATE") / name / currentSourcePath().extractFilename, fmAppend)
   f.writeLine line
   f.close
 """,
@@ -164,20 +177,25 @@ echo "second run ok"
 """,
   )
 
+proc recorded(folder: string): seq[string] =
+  ## The lines of every file in `folder`.
+  for file in walkFiles(folder / "*"):
+    result.add readFile(file).strip.splitLines
+
 proc checkNothingShared(state: string) =
   ## After the first two runs: what the test files recorded of their directories and programs.
-  let dirs = readFile(state / "dirs").strip.splitLines
+  let dirs = recorded(state / "dirs")
   doAssert dirs.len == 3, $dirs # ta and tb, then ta again
   doAssert dirs.deduplicate.len == 3,
     "a temporary directory was shared: " & $dirs.sorted
   # Compiles: ta, tb, tflaky and its retry, then ta and tflaky again.
-  let cdirs = readFile(state / "cdirs").strip.splitLines
+  let cdirs = recorded(state / "cdirs")
   doAssert cdirs.len == 6, $cdirs
   doAssert (cdirs & dirs).deduplicate.len == 9,
     "a compile's temporary directory was shared: " & $cdirs.sorted
   for d in cdirs & dirs:
     doAssert d.len > 0 and not dirExists(d), "temporary directory left behind: " & d
-  let programs = readFile(state / "programs").strip.splitLines
+  let programs = recorded(state / "programs")
   doAssert programs.len == 3, $programs # as `dirs`
   doAssert programs.deduplicate.len == 3,
     "two testers gave a program the same name: " & $programs
@@ -240,6 +258,8 @@ proc main() =
   removeDir(fx)
   for d in [tests, spaced, state, other / "tests"]:
     createDir(d)
+  for name in ["cdirs", "dirs", "programs"]:
+    createDir(state / name)
   let here = currentSourcePath().parentDir
   for checkout in [fx, other]:
     for name in ["tester.nim", "tester.nims"]:
@@ -255,7 +275,7 @@ proc main() =
     buildTesters([fx, other])
     # The one test file of the second checkout, for the checks further down.
     writeFile(other / "tests" / "tsame.nim", "quit 0\n")
-    let (out1, code1) = tester(pathFlag)
+    let (out1, code1) = tester("--jobs:3 " & pathFlag)
     doAssert code1 == 0, "first tester run failed:\n" & out1
     doAssert "PASS   tquoted" in out1, out1
     doAssert "FLAKY  tflaky" in out1, out1
