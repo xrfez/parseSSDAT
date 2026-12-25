@@ -1,6 +1,7 @@
 ## Guard test for the test tasks of config.nims, run on a copy beside a copy of
 ## tests/tester.nim and throwaway test files: `nim test` passes names and options on, a value
-## with a space too, exits 1 when a file fails and 2 for an unknown name, and does not link an
+## with a space too, exits 1 when a file fails and 2 for an unknown name or a wrong
+## NIM_DEV_MIN_GB, and does not link an
 ## unchanged tester again; the tester and its compiler cache lie in the checkout's bin/, under
 ## names no other build uses; `nim testRelease` runs the named file as release and as danger,
 ## each from a program and a cache folder of its own, with the caller's --flags before the
@@ -11,7 +12,8 @@
 ## of config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
 ## replacing the first; with the tester built as bin/tester; without --nimcache there; with the
 ## task's --flags before the caller's, in `testRelease` and in `asan`; with old logs removed
-## before --check-args leaves.
+## before --check-args leaves; with NIM_DEV_MIN_GB read when the first file starts;
+## with the error of the last removal not caught, which hid the check that failed.
 
 import std/[os, osproc, sequtils, strutils, times]
 
@@ -33,6 +35,14 @@ proc checkAsanFlags(checkout: string, task: proc(args, dir: string): (string, in
     given[2].startsWith("argument --flags:--cc:clang "),
     "the task's flags do not come last: " & $given
   doAssert given[2].endsWith("--passL:-fsanitize=address"), $given
+
+proc removeAtEnd(dir: string) =
+  ## Removes `dir` in the `finally` of a check. What stays is named in one line: an error raised
+  ## there would take the place of the one that says what failed.
+  try:
+    removeDir(dir)
+  except OSError as e:
+    echo "LEFT   ", dir, " (", e.msg.splitLines.join(" "), ")"
 
 proc main() =
   let fx = getTempDir() / "parseSSDAT-ttasks-" & $getCurrentProcessId()
@@ -116,9 +126,14 @@ doAssert defined(extra)
     doAssert flags == ["-d:extra -d:release", "-d:extra -d:danger"],
       "the task's flags do not come last: " & $flags
     checkAsanFlags(fx / "asan", task)
+    putEnv("NIM_DEV_MIN_GB", "many")
+    let (wrong, wrongCode) = task("test tquoted")
+    doAssert wrongCode == 2 and "NIM_DEV_MIN_GB needs a whole number" in wrong,
+      "exit " & $wrongCode & ":\n" & wrong
   finally:
+    delEnv("NIM_DEV_MIN_GB")
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
-    removeDir(fx)
+    removeAtEnd(fx)
 
 main()
