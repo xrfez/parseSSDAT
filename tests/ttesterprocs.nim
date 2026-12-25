@@ -4,41 +4,54 @@
 ## on and reported as that signal; a file without an outcome has failed; no more files run at
 ## once than the memory above the reserve holds, one always; NIM_DEV_MIN_GB that is no whole
 ## number is an argument error. Told to stop by SIGTERM, SIGINT or SIGHUP, alone or with its group
-## as Ctrl-C in a terminal does it, while a file runs or compiles, the tester ends the file with
-## everything that this started, also what ignores SIGTERM and what a tester started by the file
-## has started, removes its temporary directories and programs and exits 143, 130 or 129; so it does
-## when the signal comes before a file leads its group, or after the last file; the empty object
-## files that an ended compile leaves are removed when the tester is stopped and when the next
-## one starts, others never, and none while another tester lives. The testers are started
+## as Ctrl-C in a terminal does it, while a file runs or compiles or after the last one, the
+## tester kills the file with what this started, at once, removes its temporary directories and
+## programs and exits 143, 130 or 129; a file that passes its time limit is killed the same way,
+## and so is a running file when the tester ends by an error of its own. The testers are started
 ## directly, by `nim c -r`, by `nim test` and by `nim testRelease`, which starts no danger run
-## after a stopped release run. A tester started with SIGHUP ignored, as `nohup` does, gets SIGHUP
-## while its file runs and goes on to the end. SIGKILL is not sent to a group that was seen to be
-## over, and the empty object files go before the temporary directories.
+## after a stopped release run. SIGTERM to `nim` alone ends `nim`, and the tester goes on to its
+## report. A tester started with SIGHUP ignored, as `nohup` does, gets SIGHUP while its file runs
+## and goes on to the end. A compile marks its compiler cache with `building` and takes the mark
+## away when it ends; stopped while it compiles, the tester removes that cache; a starting tester
+## removes a cache with objects written in part whose mark names a tester that is gone, and
+## touches neither the mark nor the cache of one that lives, when it starts, compiles or is
+## stopped.
 ##
-## A signal to this file ends what it started: its testers are in its own group, but the two that
-## a check signals as a group, which the handler `endGroups` ends; what a check makes deaf to
-## SIGTERM ends by itself when this file is gone.
+## On Linux this file adopts what its testers leave and never asks for it (prctl 36), as process
+## 1 of a container that is no init does: every killed test stays a zombie. No stop may wait for
+## those or name them as left.
 ##
-## Seen to fail: with SIGTERM or SIGINT not caught; with the flag not looked at in runAll, or
-## after it; without the SIGTERM to the groups, or without the wait after it (the inner tester's
-## test stays); without the SIGKILL (the process that ignores SIGTERM stays); without the signal
-## to a process that leads no group yet; with the exit by `quit`; without the cleaning up after a
-## stop; without the removal of empty object files, at the stop and at the start; with full ones
-## removed too; without the question whether another tester lives. With a file's input left open;
+## A signal to this file ends what it started: its testers are in its own group, but those that
+## lead one, which the handler `endGroups` ends. A throwaway file that waits ends when this file
+## is gone.
+##
+## Seen to fail: with the signals not caught, all three or one of them; with the tester's
+## handler put over an ignored SIGHUP; with the flag not looked at in runAll, or after it;
+## without the SIGKILL to the group (a file and its child stay); with killTree asking the group,
+## not its own child ("could not be stopped"); without the `finally` in runAll; with the exit by
+## `quit`; without the cleaning up after a stop; without the removal of ended builds at the
+## start, and with it for every mark; without the removal of the killed compile's cache, and
+## with it under another's mark; without the mark; with the mark not taken away after a compile,
+## with another's taken away, and with another's written over. With a file's input left open;
 ## with the wrapper's exit by `quit`; without "signal" in the report; with an outcome that starts
 ## as 0; with the running files not counted; with no file run at all while memory is short; with
-## a wrong NIM_DEV_MIN_GB passed over; with SIGHUP not caught; with SIGKILL sent to every group;
-## with the empty object files removed after the temporary directories; with the tester's handler put
-## over an ignored SIGHUP. By hand, stopping this
-## file: with testers in groups of their own, without `endGroups`, and with a deaf process that
-## does not look for this file, processes stay.
+## a wrong NIM_DEV_MIN_GB passed over.
 
 import std/[os, osproc, posix, sequtils, streams, strtabs, strutils, times]
 
-type Started = object
-  ## A tester at work in a folder of its own, which holds its cache, state and temporary files.
-  p: Process
-  home: string
+type
+  Started = object
+    ## A tester at work in a folder of its own, which holds its cache, state and temporary files.
+    p: Process
+    home: string
+
+  Finish = proc()
+    ## What a check does when all checks have started: its signal and its assertions.
+
+when defined(linux):
+  proc prctl(
+    option: cint, arg2: culong
+  ): cint {.importc, header: "<sys/prctl.h>", varargs.}
 
 let
   here = currentSourcePath().parentDir
@@ -48,7 +61,7 @@ let
 
 var
   started: seq[Process]
-  leaders: array[2, cint] ## the ids of the started testers that lead groups, 0: none
+  leaders: array[4, cint] ## the ids of the started processes that lead groups, 0: none
 
 proc endGroups(sig: cint) {.noconv, stackTrace: off.} =
   ## The signal handler. A signal ends this file without its `finally`, and reaches only its own
@@ -111,24 +124,49 @@ proc pidIn(s: Started, name: string): int =
     sleep 20
   result = parseInt(readFile(file).strip)
 
+proc isZombie(pid: int): bool =
+  ## Whether the process `pid` has ended and its parent has not asked for it. False without /proc.
+  try:
+    # The state follows the program's name, which stands in parentheses.
+    result = readFile("/proc" / $pid / "stat").rsplit(')', 1)[^1].startsWith(" Z")
+  except IOError:
+    result = false
+
 proc isOver(pid: int): bool =
-  posix.kill(pid.Pid, 0) != 0 and errno == ESRCH
+  pid.isZombie or (posix.kill(pid.Pid, 0) != 0 and errno == ESRCH)
+
+proc endsSoon(pid: int): bool =
+  ## Whether `pid` is over within 10 s: a killed process is not gone at once.
+  let asked = epochTime()
+  while not pid.isOver and epochTime() - asked < 10:
+    sleep 20
+  result = pid.isOver
 
 proc cacheOf(home: string): string =
   let caches = toSeq(walkDirs(home / "cache" / "nim" / "parseSSDAT-tests-*"))
   doAssert caches.len == 1, $caches
   result = caches[0]
 
-proc checkStopped(s: Started, sig, code: int, pids: openArray[int]) =
-  ## `s` has been sent `sig`: it exits with `code` and nothing is left of it but logs and caches.
-  let got = s.p.waitForExit(60_000)
+proc unlead(s: Started) =
+  ## `s` and its group are over: its id may be another's from now on.
   let led = leaders.find(s.p.processID.cint)
   if led >= 0:
-    leaders[led] = 0 # its id may be another's from now on
+    leaders[led] = 0
+
+proc finish(s: Started, pids: openArray[int] = []): (string, int) =
+  ## What `s` printed (a pipe holds that much) and its exit code, 137 when it hangs. The
+  ## processes `pids` are over by then.
+  let code = s.p.waitForExit(150_000)
   # Before the output is read: that ends only when nobody holds it any more.
   for pid in pids:
-    doAssert pid.isOver, "process " & $pid & " was left running in " & s.home
-  let o = s.output
+    doAssert pid.endsSoon, "process " & $pid & " was left running in " & s.home
+  result = (s.output, code)
+  s.unlead
+  s.p.close
+
+proc checkStopped(s: Started, sig, code: int, pids: openArray[int]) =
+  ## `s` has been sent `sig`: it exits with `code` and nothing is left of it but logs and caches.
+  let (o, got) = finish(s, pids)
   doAssert got == code, "exit " & $got & " instead of " & $code & ":\n" & o
   doAssert o.count("tester: stopped by signal " & $sig) == 1 and "LEFT " notin o, o
   let temporary = toSeq(walkDir(s.home / "tmp")).mapIt(it.path)
@@ -136,37 +174,25 @@ proc checkStopped(s: Started, sig, code: int, pids: openArray[int]) =
   for run in walkDirs(cacheOf(s.home) / "run-*"):
     for _, file in walkDir(run):
       doAssert file.endsWith(".log"), "left behind: " & file
-  s.p.close
 
 proc writeTester() =
   ## The tester with some lines more, for what a test from outside cannot be sure to bring about:
-  ## "forgets", no file is run after it compiled; "early", a file's process waits before it leads
-  ## its group; "late", the tester sends itself SIGTERM when all files have ended. FX_MEMINFO
-  ## names the file to read for /proc/meminfo.
+  ## "forgets", no file is run after it compiled; "late", the tester sends itself SIGTERM when
+  ## all files have ended; "breaks", it fails with an OSError while tcalm.nim runs. FX_MEMINFO
+  ## names the file to read for /proc/meminfo. Every line is put before a line of code.
   var text = readFile(here / "tester.nim")
   for (line, added) in {
-    "    ## Sends `sig` to the group that p leads.\n": """
-    if sig == SIGKILL and not p.lives:
-      writeFile(getEnv("FX_STATE") / "killed-over", "")
-""",
-    "  ## process still holds open) is named and left behind: it must not cost the report.\n":
-      """
-  let planted = getEnv("FX_STATE") / "planted"
-  if dirs.len > 0 and fileExists(planted) and fileExists(readFile(planted)):
-    writeFile(getEnv("FX_STATE") / "removed-first", "")
-""",
-    "    discard setsid()\n": """
-    if getEnv("FX_MOMENT") == "early":
-      writeFile(getEnv("FX_STATE") / "early", $getCurrentProcessId() & "\n")
-      sleep 60_000
-""",
     "  cleanUp(tmpDirs, made())\n  if": """
   if getEnv("FX_MOMENT") == "late":
     discard posix.raise(SIGTERM)
 """,
-    "    while queue.len > 0 or running.len > 0:\n": """
-    if getEnv("FX_MOMENT") == "forgets" and limit > 0:
-      queue.setLen(0)
+    "      while queue.len > 0 or running.len > 0:\n": """
+      if getEnv("FX_MOMENT") == "forgets" and limit > 0:
+        queue.setLen(0)
+""",
+    "        sleep(50)\n": """
+        if getEnv("FX_MOMENT") == "breaks" and fileExists(getEnv("FX_STATE") / "calm"):
+          raise newException(OSError, "broken on purpose")
 """,
   }:
     doAssert text.count(line) == 1, line
@@ -178,39 +204,53 @@ proc writeTester() =
   copyFile(here / "tester.nims", tests / "tester.nims")
   copyFile(here.parentDir / "config.nims", fx / "config.nims")
 
+const waits = """
+import std/[os, osproc, posix, strutils]
+
+proc note(name: string, pid = getCurrentProcessId()) =
+  writeFile(getEnv("FX_STATE") / name, $pid & "\n")
+
+proc wait(until = "") =
+  ## Until the file `until` is there or the guard test is gone or a zombie, 200 s at most.
+  let guard = getEnv("FX_FILE")
+  for _ in 1 .. 2000:
+    if until.len > 0 and fileExists(until):
+      break
+    try:
+      if readFile("/proc" / guard / "stat").rsplit(')', 1)[^1].startsWith(" Z"):
+        break
+    except IOError:
+      if posix.kill(parseInt(guard).Pid, 0) != 0:
+        break
+    sleep 100
+
+"""
+  ## What a throwaway file that waits starts with.
+
 proc writeTests() =
-  ## None of them stays longer than 200 s, if this test itself fails.
+  ## None of them stays when this file is gone, or longer than 200 s.
   for (name, text) in {
-    # The tester's process id ends the name of its program.
-    "thang": """
-import std/[os, strutils]
-discard execShellCmd("sh -c 'trap \"\" TERM; echo $$ > \"$FX_STATE/deaf\"; " &
-  "for i in $(seq 200); do kill -0 $FX_FILE || break; sleep 1; done' &")
-writeFile(getEnv("FX_STATE") / "tester", getAppFilename().rsplit('-', 1)[1] & "\n")
-writeFile(getEnv("FX_STATE") / "hang", $getCurrentProcessId() & "\n")
-sleep 200_000
+    # With a child of its own. The tester's process id ends the name of its program.
+    "thang":
+      waits & """
+if paramCount() > 0:
+  note "child"
+else:
+  discard startProcess(getAppFilename(), args = ["child"], options = {poParentStreams})
+  wait(getEnv("FX_STATE") / "child")
+  note "tester", parseInt(getAppFilename().rsplit('-', 1)[1])
+  note "hang"
+wait()
 """,
-    "tcalm": """
-import std/os
-writeFile(getEnv("FX_STATE") / "calm", $getCurrentProcessId() & "\n")
-sleep 200_000
-""",
+    "tcalm": waits & "note \"calm\"\nwait()\n",
+    "twaits": waits & "note \"waits\"\nwait(getEnv(\"FX_STATE\") / \"go\")\n",
     "tcompile": """
-const waited = staticExec("echo $$ > \"$FX_STATE/compiler\"; exec sleep 200")
+const waited = staticExec("echo $$ > \"$FX_STATE/compiler\"; i=0; " &
+  "while [ $i -lt 200 ] && kill -0 $FX_FILE 2>/dev/null && " &
+  "! grep -qs '^State:.Z' /proc/$FX_FILE/status; do sleep 1; i=$((i+1)); done")
 echo waited
 """,
-    "tnested": """
-import std/[os, osproc]
-echo execCmdEx(quoteShell(getEnv("FX_TESTER")) & " tcalm --once")
-""",
     "tquick": "echo 1\n",
-    "twaits": """
-import std/os
-writeFile(getEnv("FX_STATE") / "waits", $getCurrentProcessId() & "\n")
-for _ in 1 .. 10_000:
-  if fileExists(getEnv("FX_STATE") / "go"): break
-  sleep 20
-""",
     "treads": "doAssert stdin.readAll == \"\"\n",
     "tcrash": "import std/posix\ndiscard posix.raise(SIGSEGV)\n",
   }:
@@ -239,62 +279,62 @@ removeFile(mine)
 """,
     )
 
-proc plant(s: Started, folder: string): tuple[half, whole: string] =
-  ## An empty and a full object file in a compiler cache of `s`.
-  let cache = cacheOf(s.home) / folder
-  createDir(cache)
-  result = (cache / "half.nim.c.o", cache / "whole.nim.c.o")
-  writeFile(result.half, "")
-  writeFile(result.whole, "x")
+proc checkEnds(): Finish =
+  ## treads.nim and tcrash.nim, with more GB to leave alone than there are.
+  let s = start(
+    fx / "ends",
+    testerExe,
+    ["treads", "tcrash", "--once", "--timeout:60"],
+    extra = {"NIM_DEV_MIN_GB": $int.high},
+  )
+  result = proc() =
+    let (o, code) = finish(s)
+    doAssert "PASS   treads" in o, "a file that reads its input:\n" & o
+    doAssert code == 1 and "FAIL   tcrash (signal 11, log " in o,
+      "exit " & $code & ":\n" & o
 
-proc finish(s: Started): (string, int) =
-  ## What `s` printed (a pipe holds that much) and its exit code; 137 when it hangs.
-  let code = s.p.waitForExit(150_000)
-  result = (s.output, code)
-  s.p.close
+proc checkMemory(): Finish =
+  ## The four tmem files with memory for two and a half.
+  writeFile(
+    fx / "meminfo", "MemAvailable: " & $(6 * 1024 * 1024 + 1250 * 1024) & " kB\n"
+  )
+  let s = start(
+    fx / "memory",
+    testerExe,
+    ["tmem1", "tmem2", "tmem3", "tmem4", "--once", "--jobs:4"],
+    extra = {"FX_MEMINFO": fx / "meminfo"},
+  )
+  result = proc() =
+    let (o, code) = finish(s)
+    doAssert code == 0, o
+    let most =
+      toSeq(walkFiles(s.home / "state" / "tmem*")).mapIt(parseInt(readFile(it)))
+    doAssert most.len == 4 and most.max == 2, "files at once, as each saw it: " & $most
 
-proc startOnHalfObjects(home: string, shared: bool): Started =
-  ## Empties every object file in `home`, as a compile killed together with its tester leaves
-  ## some, and starts the next tester there; with `shared` another one seems to live.
-  let cache = cacheOf(home)
-  let objects = toSeq(walkDirRec(cache / "tquick")).filterIt(it.endsWith(".o"))
-  doAssert objects.len > 0
-  for file in objects:
-    writeFile(file, "")
-  if shared:
-    createDir(cache / "run-" & $getCurrentProcessId())
-  result = start(home, testerExe, ["tquick", "--once"])
+proc checkForgets(): Finish =
+  ## A file that compiled and that nobody ran has failed.
+  let s = start(
+    fx / "forgets", testerExe, ["tquick", "--once"], extra = {"FX_MOMENT": "forgets"}
+  )
+  result = proc() =
+    let (o, code) = finish(s)
+    doAssert code == 1 and "FAIL   tquick" in o,
+      "a file that was not run (exit " & $code & "):\n" & o
 
-proc checkNextStart(shared, alone: Started) =
-  ## Both were started on empty object files.
-  let (o, code) = finish(shared)
-  doAssert code == 1 and "FAIL   tquick" in o,
-    "object files were removed while another tester lives:\n" & o
-  let (mended, mendedCode) = finish(alone)
-  doAssert mendedCode == 0, "empty object files were kept:\n" & mended
-
-proc checkEnds(s: Started) =
-  ## `s` ran treads.nim and tcrash.nim, with more GB to leave alone than there are.
-  let (o, code) = finish(s)
-  doAssert "PASS   treads" in o, "a file that reads its input:\n" & o
-  doAssert code == 1 and "FAIL   tcrash (signal 11, log " in o,
-    "exit " & $code & ":\n" & o
-
-proc checkMemory(s: Started) =
-  ## `s` ran the four tmem files with memory for two and a half.
-  let (o, code) = finish(s)
-  doAssert code == 0, o
-  let most = toSeq(walkFiles(s.home / "state" / "tmem*")).mapIt(parseInt(readFile(it)))
-  doAssert most.len == 4 and most.max == 2, "files at once, as each saw it: " & $most
-
-proc checkNohup(s: Started) =
-  ## `s` was started with SIGHUP ignored and runs twaits.nim.
-  discard s.pidIn("waits")
-  discard posix.kill(s.p.processID.Pid, SIGHUP)
-  writeFile(s.home / "state" / "go", "")
-  let (o, code) = finish(s)
-  doAssert code == 0 and "PASS   twaits" in o,
-    "a hangup stopped a run under nohup (exit " & $code & "):\n" & o
+proc checkNohup(): Finish =
+  ## SIGHUP to a tester that was started with it ignored, while twaits.nim runs.
+  let s = start(
+    fx / "nohup",
+    "/bin/sh",
+    ["-c", "trap '' HUP; exec \"$@\"", "sh", testerExe, "twaits", "--once"],
+  )
+  result = proc() =
+    discard s.pidIn("waits")
+    discard posix.kill(s.p.processID.Pid, SIGHUP)
+    writeFile(s.home / "state" / "go", "")
+    let (o, code) = finish(s)
+    doAssert code == 0 and "PASS   twaits" in o,
+      "a hangup stopped a run under nohup (exit " & $code & "):\n" & o
 
 proc checkWrapper() =
   ## The exit code of --exec is the program's own.
@@ -317,127 +357,211 @@ proc checkReserve() =
     doAssert code == 2 and "tester: NIM_DEV_MIN_GB needs " in o,
       "'" & value & "' (exit " & $code & "):\n" & o
 
+proc checkTerm(): Finish =
+  ## SIGTERM while two files run, one with a child: all three are killed, and at once, though
+  ## nobody asks for them when they have ended.
+  let s = start(
+    fx / "term",
+    testerExe,
+    ["thang", "tcalm", "--once", "--jobs:2"],
+    extra = {"NIM_DEV_MIN_GB": "0"},
+  )
+  result = proc() =
+    let pids = [s.pidIn("hang"), s.pidIn("child"), s.pidIn("calm")]
+    let sent = epochTime()
+    discard posix.kill(s.p.processID.Pid, SIGTERM)
+    discard s.p.waitForExit(60_000)
+    let took = epochTime() - sent
+    checkStopped(s, 15, 143, pids)
+    doAssert took < 2, "the stop took " & formatFloat(took, ffDecimal, 1) & " s"
+    when defined(linux):
+      doAssert pids.allIt(it.isZombie), "this file has not adopted the killed files"
+
+proc checkTimeout(): Finish =
+  ## A file with a child that passes its time limit: both are killed, and the report says so.
+  let s = start(fx / "timeout", testerExe, ["thang", "--once", "--timeout:5"])
+  result = proc() =
+    let pids = [s.pidIn("hang"), s.pidIn("child")]
+    let (o, code) = finish(s, pids)
+    doAssert code == 1 and "FAIL   thang (timed out after 5s, log " in o,
+      "exit " & $code & ":\n" & o
+    doAssert "could not be stopped" notin o, o
+
+proc checkHangup(): Finish =
+  ## SIGHUP while a file runs.
+  let s = start(fx / "hangup", testerExe, ["tcalm", "--once"])
+  result = proc() =
+    let calm = s.pidIn("calm")
+    discard posix.kill(s.p.processID.Pid, SIGHUP)
+    checkStopped(s, 1, 129, [calm])
+
+proc checkLate(): Finish =
+  ## SIGTERM when the last file has ended.
+  let s =
+    start(fx / "late", testerExe, ["tquick", "--once"], extra = {"FX_MOMENT": "late"})
+  result = proc() =
+    checkStopped(s, 15, 143, [])
+
+proc checkBreaks(): Finish =
+  ## An error of the tester's own while a file runs: the file is killed.
+  let s = start(
+    fx / "breaks", testerExe, ["tcalm", "--once"], extra = {"FX_MOMENT": "breaks"}
+  )
+  result = proc() =
+    let calm = s.pidIn("calm")
+    let (o, code) = finish(s, [calm])
+    doAssert code == 1 and "broken on purpose" in o, "exit " & $code & ":\n" & o
+
+proc checkCompiling(beside: bool): Finish =
+  ## SIGINT while a file compiles: the compiler is killed and its cache, where objects can be
+  ## written in part, is gone; with `beside`, the cache has meanwhile got the mark of another
+  ## tester that lives, and stays as it is.
+  let s = start(
+    fx / (if beside: "beside" else: "compiling"), testerExe, ["tcompile", "--once"]
+  )
+  result = proc() =
+    let compiler = s.pidIn("compiler")
+    let folder = cacheOf(s.home) / "tcompile"
+    let mark = folder / "building"
+    doAssert fileExists(mark), "a compile without a mark"
+    if beside:
+      writeFile(mark, $getCurrentProcessId())
+    discard posix.kill(s.p.processID.Pid, SIGINT)
+    checkStopped(s, 2, 130, [compiler])
+    if beside:
+      doAssert fileExists(mark) and readFile(mark) == $getCurrentProcessId(),
+        "the cache of a tester that lives was removed"
+    else:
+      doAssert not dirExists(folder), "the cache of a killed compile was kept"
+
+proc checkMarks(): Finish =
+  ## A tester starts on objects written in part, as a compile killed with its tester leaves
+  ## them: beside the mark of a tester that is gone they are removed, and the run passes; beside
+  ## the mark of one that lives, here this file, nothing is touched, and the link fails.
+  let first = start(fx / "gone", testerExe, ["tquick", "--once"])
+  result = proc() =
+    let (o, code) = finish(first)
+    doAssert code == 0, o
+    let folder = cacheOf(first.home) / "tquick"
+    doAssert not fileExists(folder / "building"),
+      "the mark of a compile that ended by itself was kept"
+    let objects = toSeq(walkDirRec(folder)).filterIt(it.endsWith(".o"))
+    doAssert objects.len > 0
+    for file in objects:
+      writeFile(file, "written in part")
+    copyDir(fx / "gone", fx / "lives")
+    let over = startProcess("/bin/sh", args = ["-c", "exit 0"])
+    discard over.waitForExit
+    writeFile(folder / "building", $over.processID)
+    over.close
+    let mark = cacheOf(fx / "lives") / "tquick" / "building"
+    writeFile(mark, $getCurrentProcessId())
+    let gone = start(fx / "gone", testerExe, ["tquick", "--once"])
+    let lives = start(fx / "lives", testerExe, ["tquick", "--once"])
+    let (mended, mendedCode) = finish(gone)
+    doAssert mendedCode == 0,
+      "objects written in part were kept beside the mark of a tester that is gone:\n" &
+        mended
+    let (kept, keptCode) = finish(lives)
+    doAssert keptCode == 1 and "FAIL   tquick" in kept,
+      "the cache of a tester that lives was removed:\n" & kept
+    doAssert fileExists(mark) and readFile(mark) == $getCurrentProcessId(),
+      "the mark of a tester that lives was removed or written over"
+
+proc byHand(home: string, names: openArray[string]): Started =
+  ## Builds and runs the tester as one does by hand, in a group of its own as a terminal gives
+  ## one, and with a compiler cache of its own: two builds at once must not share one.
+  start(
+    home,
+    getCurrentCompilerExe(),
+    @[
+      "c",
+      "-r",
+      "--skipParentCfg",
+      "--hints:off",
+      "--warnings:off",
+      "--nimcache:" & home / "nimcache",
+      "-o:" & home / "tester",
+      tests / "tester.nim",
+    ] & @names,
+    leads = true,
+  )
+
+proc checkByHand(): Finish =
+  ## Ctrl-C on `nim c -r tests/tester.nim`: SIGINT to the whole group.
+  let s = byHand(fx / "byhand", ["thang", "--once"])
+  result = proc() =
+    let pids = [s.pidIn("hang"), s.pidIn("child")]
+    discard posix.kill(-s.p.processID.Pid, SIGINT)
+    checkStopped(s, 2, 1, pids)
+
+proc checkNimAlone(): Finish =
+  ## SIGTERM to `nim` alone, as a script ends a job by its number: `nim` ends and the tester
+  ## goes on to its report.
+  let s = byHand(fx / "nimalone", ["twaits", "--once"])
+  result = proc() =
+    discard s.pidIn("waits")
+    discard posix.kill(s.p.processID.Pid, SIGTERM)
+    discard s.p.waitForExit(60_000)
+    writeFile(s.home / "state" / "go", "")
+    let o = s.output # ends when the tester has
+    s.unlead
+    doAssert "PASS   twaits" in o and "1 of 1 passed" in o, o
+
+proc checkTasks(): Finish =
+  ## Ctrl-C on `nim test`; then SIGTERM to the tester of `nim testRelease`, which starts no
+  ## danger run after it.
+  let task = start(
+    fx / "task",
+    getCurrentCompilerExe(),
+    ["--skipParentCfg", "test", "thang"],
+    leads = true,
+  )
+  result = proc() =
+    let taskPids = [task.pidIn("hang"), task.pidIn("child")]
+    # Only now: the task before it has built the tester that both use.
+    let release = start(
+      fx / "release",
+      getCurrentCompilerExe(),
+      ["--skipParentCfg", "testRelease", "thang"],
+      leads = true,
+    )
+    discard posix.kill(-task.p.processID.Pid, SIGINT)
+    checkStopped(task, 2, 1, taskPids)
+    let releasePids = [release.pidIn("hang"), release.pidIn("child")]
+    discard posix.kill(release.pidIn("tester").Pid, SIGTERM)
+    checkStopped(release, 15, 1, releasePids)
+
 proc checkAll() =
-  ## The testers work side by side: most of their time they wait for the compiler.
+  ## The testers work side by side: most of their time they wait for the compiler. Each check
+  ## starts its own, and they finish in turn.
   checkWrapper()
   checkReserve()
-  writeFile(
-    fx / "meminfo", "MemAvailable: " & $(6 * 1024 * 1024 + 1250 * 1024) & " kB\n"
-  )
-  let
-    early = start(
-      fx / "early", testerExe, ["tquick", "--once"], extra = {"FX_MOMENT": "early"}
-    )
-    late =
-      start(fx / "late", testerExe, ["tquick", "--once"], extra = {"FX_MOMENT": "late"})
-    ends = start(
-      fx / "ends",
-      testerExe,
-      ["treads", "tcrash", "--once", "--timeout:60"],
-      extra = {"NIM_DEV_MIN_GB": $int.high},
-    )
-    memory = start(
-      fx / "memory",
-      testerExe,
-      ["tmem1", "tmem2", "tmem3", "tmem4", "--once", "--jobs:4"],
-      extra = {"FX_MEMINFO": fx / "meminfo"},
-    )
-    forgets = start(
-      fx / "forgets", testerExe, ["tquick", "--once"], extra = {"FX_MOMENT": "forgets"}
-    )
-    quick = start(fx / "alone", testerExe, ["tquick", "--once"])
-    term = start(
-      fx / "term",
-      testerExe,
-      ["thang", "tcalm", "--once", "--jobs:2"],
-      extra = {"NIM_DEV_MIN_GB": "0"},
-    )
-    hangup = start(fx / "hangup", testerExe, ["tcalm", "--once"])
-    nohup = start(
-      fx / "nohup",
-      "/bin/sh",
-      ["-c", "trap '' HUP; exec \"$@\"", "sh", testerExe, "twaits", "--once"],
-    )
-    interrupted = start(fx / "interrupted", testerExe, ["tcompile", "--once"])
-    nested = start(fx / "nested", testerExe, ["tnested", "--once"])
-    byHand = start(
-      fx / "byhand",
-      getCurrentCompilerExe(),
-      [
-        "c",
-        "-r",
-        "--skipParentCfg",
-        "--hints:off",
-        "--warnings:off",
-        "-o:" & fx / "byhand" / "tester",
-        tests / "tester.nim",
-        "thang",
-        "--once",
-      ],
-      leads = true,
-    )
-    task = start(
-      fx / "task",
-      getCurrentCompilerExe(),
-      ["--skipParentCfg", "test", "thang"],
-      leads = true,
-    )
-  let waiting = early.pidIn("early")
-  discard posix.kill(early.p.processID.Pid, SIGTERM)
-  checkStopped(early, 15, 143, [waiting])
-
-  let (first, firstCode) = finish(quick)
-  doAssert firstCode == 0, first
-  copyDir(fx / "alone", fx / "shared")
-  let shared = startOnHalfObjects(fx / "shared", shared = true)
-  let alone = startOnHalfObjects(fx / "alone", shared = false)
-
-  let compiler = interrupted.pidIn("compiler")
-  let (half, whole) = interrupted.plant("tcompile")
-  writeFile(interrupted.home / "state" / "planted", half)
-  discard posix.kill(interrupted.p.processID.Pid, SIGINT)
-  checkStopped(interrupted, 2, 130, [compiler])
-  doAssert not fileExists(interrupted.home / "state" / "removed-first"),
-    "the temporary directories were removed before the empty object files"
-  doAssert not fileExists(half), "an ended compile's empty object file was kept"
-  doAssert fileExists(whole), "a full object file was removed"
-
-  let taskPids = [task.pidIn("hang"), task.pidIn("deaf")]
-  # Only now: the task before it has built the tester that both use.
-  let release = start(
-    fx / "release", getCurrentCompilerExe(), ["--skipParentCfg", "testRelease", "thang"]
-  )
-  discard posix.kill(-task.p.processID.Pid, SIGINT)
-  let running = [term.pidIn("hang"), term.pidIn("deaf"), term.pidIn("calm")]
-  discard posix.kill(term.p.processID.Pid, SIGTERM)
-  let inner = nested.pidIn("calm")
-  discard posix.kill(nested.p.processID.Pid, SIGTERM)
-  let handPids = [byHand.pidIn("hang"), byHand.pidIn("deaf")]
-  discard posix.kill(-byHand.p.processID.Pid, SIGINT)
-  checkStopped(late, 15, 143, [])
-  checkStopped(term, 15, 143, running)
-  doAssert not fileExists(term.home / "state" / "killed-over"),
-    "SIGKILL went to a group that was over"
-  let calm = hangup.pidIn("calm")
-  discard posix.kill(hangup.p.processID.Pid, SIGHUP)
-  checkStopped(hangup, 1, 129, [calm])
-  checkNohup(nohup)
-  checkStopped(nested, 15, 143, [inner])
-  checkStopped(byHand, 2, 1, handPids)
-  checkStopped(task, 2, 1, taskPids)
-  let releasePids = [release.pidIn("hang"), release.pidIn("deaf")]
-  discard posix.kill(release.pidIn("tester").Pid, SIGTERM)
-  checkStopped(release, 15, 1, releasePids)
-  checkNextStart(shared, alone)
-  let (forgotten, forgottenCode) = finish(forgets)
-  doAssert forgottenCode == 1 and "FAIL   tquick" in forgotten,
-    "a file that was not run (exit " & $forgottenCode & "):\n" & forgotten
-  checkEnds(ends)
-  checkMemory(memory)
+  let checks = [
+    checkMarks(),
+    checkTasks(),
+    checkEnds(),
+    checkMemory(),
+    checkForgets(),
+    checkNohup(),
+    checkTerm(),
+    checkTimeout(),
+    checkHangup(),
+    checkLate(),
+    checkBreaks(),
+    checkCompiling(beside = false),
+    checkCompiling(beside = true),
+    checkByHand(),
+    checkNimAlone(),
+  ]
+  for finish in checks:
+    finish()
 
 proc main() =
   for sig in [SIGHUP, SIGINT, SIGTERM]:
     discard posix.signal(sig, endGroups)
+  when defined(linux):
+    doAssert prctl(36, 1) == 0 # PR_SET_CHILD_SUBREAPER: see the head
   createDir(tests)
   writeTester()
   writeTests()

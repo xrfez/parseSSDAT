@@ -59,22 +59,30 @@
 ## other's processes. A temporary directory, program or old run's folder that cannot be removed
 ## is named in one line before the report.
 ## Stopped by SIGINT (Ctrl-C), SIGHUP (terminal closed, connection lost) or SIGTERM
-## (`timeout`), the tester ends every compile and test that runs, with all that those started:
-## each leads a process group of its own, which is asked to end by SIGTERM and killed 5 seconds
-## later. Then it removes the temporary directories and programs and exits 130, 129 or 143;
-## `nim test` and `nim c -r` turn that into 1. Only a signal to the tester itself does this, as
-## Ctrl-C and `timeout` send it, not one to `nim` alone. A run started with `nohup` goes on: an
-## ignored SIGHUP stays ignored. What
-## has left its group (setsid) is not found; a tester that a test has started ends its own tests, if
-## those 5 seconds are enough for it. A file counts as running until everything that it
-## started and that inherited its output has ended.
-## On Windows Ctrl-C does the same, but kills at once and finds only what still hangs together as
-## parent and child; there is no SIGTERM, and a tester ended in another way leaves its tests.
+## (`timeout`), the tester kills every compile and test that runs, at once and with all that
+## those started: each leads a process group of its own, which gets SIGKILL. A file that passes
+## its time limit is killed the same way. The tester waits only for its own child, the leader of
+## the group, and for 10 seconds at most: one that is still there then is named as left. Nothing
+## else is asked about. Then it removes the temporary directories and programs and exits 130, 129
+## or 143; `nim test` and `nim c -r` turn that into 1. Only a signal to the tester itself does
+## this, as Ctrl-C and `timeout` send it: a signal to `nim` alone ends `nim` and does not stop
+## the tester, which goes on to its report. A run started with `nohup` goes on: an ignored SIGHUP
+## stays ignored. What has left its group (setsid) is not found. A tester that a test has started
+## is killed with that test and so leaves its own tests running, as after any SIGKILL. A file
+## counts as running until everything that it started and that inherited its output has ended.
+## On Windows Ctrl-C does the same, but finds only what still hangs together as parent and
+## child; a tester ended in another way leaves its tests.
 ## A tester that is killed (SIGKILL) leaves its tests running and its temporary directories, and
-## its programs until that later run.
-## A compile that is ended can leave empty object files, which the compiler takes for finished:
-## every later run would fail at the link. The tester removes them from the compiler caches when
-## it is stopped and when it starts, but not while another tester with the same caches lives.
+## its programs until that later run. An error of the tester's own while files run (a full disk)
+## ends it with that error: it kills what runs and leaves the rest as a killed one does.
+## A compile that is killed can leave object files that are empty or written in part, which the
+## compiler takes for finished: every later run would fail at the link. So a compile is marked
+## while it runs: the file `building` in its compiler cache holds the tester's process id and
+## goes when the compile has ended by itself. A stopped tester removes the compiler cache of
+## each compile it killed, and a starting one each cache whose mark names a tester that is gone,
+## for the next compile to fill anew. A mark of another tester that lives is left alone, with
+## its cache: that tester may be compiling there, and a compile that starts beside it gets no
+## mark of its own.
 ## The tester's own compiler cache is bin/tester-cache in the checkout (tests/tester.nims);
 ## `nim test` and the other tasks use bin/tester-task-cache.
 ## A failing file is run once more; if it then passes it is reported FLAKY (a bug
@@ -95,8 +103,8 @@ else:
 
 const
   project = "parseSSDAT" ## names the cache and temporary folders
-  askSeconds = 5
-    ## what processes that are asked to end have for it before they are killed
+  buildMark = "building"
+    ## the file in a compiler cache that names the tester whose compile writes there
   fileKb = 500 * 1024
     ## the memory that one file is counted at. Measured with 32 cores, all its processes
     ## together: tseg.nim 482 MB to compile for release and 395 MB for debug, tvendor.nim 456 MB
@@ -259,11 +267,36 @@ proc oldBuildLists(cache: string): seq[string] =
           if pid.isEarlier:
             result.add file
 
-proc sharedNow(cache: string): bool =
-  ## Whether another tester that uses `cache` lives.
-  for _, pid in runs(cache):
-    if pid != getCurrentProcessId() and not pid.isOver:
-      result = true
+proc builder(folder: string): int =
+  ## The process id of the tester whose compile the compiler cache `folder` is marked with, 0
+  ## when it has no mark.
+  try:
+    result = pidAfter("", readFile(folder / buildMark).strip)
+  except IOError:
+    result = 0
+
+proc markBuild(folder: string) =
+  ## Marks the compiler cache `folder` as written by a compile of this tester, unless another
+  ## tester that lives has marked it.
+  let other = builder(folder)
+  if other == 0 or other.isEarlier:
+    createDir(folder)
+    writeFile(folder / buildMark, $getCurrentProcessId())
+
+proc unmarkBuild(folder: string) =
+  ## Takes this tester's mark from the compiler cache `folder`: what is there is whole.
+  if builder(folder) == getCurrentProcessId():
+    removeFile(folder / buildMark)
+
+proc endedBuilds(cache: string): seq[string] =
+  ## The compiler caches in `cache` that a compile of a tester that is gone was writing when it
+  ## was ended: their object files may be written in part.
+  for kind, dir in walkDir(cache):
+    if kind == pcDir:
+      let pid = builder(dir)
+      if pid > 0:
+        if pid.isEarlier:
+          result.add dir
 
 proc cleanUp(dirs, files: seq[string]) =
   ## Removes what this run or an old one made. What cannot be removed (on Windows a file that a
@@ -279,45 +312,11 @@ proc cleanUp(dirs, files: seq[string]) =
     except OSError as e:
       echo "LEFT   ", f, " (", e.msg.splitLines[0], ")"
 
-proc isEmpty(file: string): bool =
-  try:
-    result = getFileSize(file) == 0
-  except OSError: # gone since it was listed
-    result = false
-
-proc removeHalfObjects(cache: string) =
-  ## Removes the empty object files that ended compiles left in the compiler caches, unless
-  ## another tester lives: it may be writing them.
-  var halves: seq[string]
-  for kind, dir in walkDir(cache):
-    if kind == pcDir:
-      for file in walkDirRec(dir):
-        if file.splitFile.ext in [".o", ".obj"] and file.isEmpty:
-          halves.add file
-  # Asked only now: a tester that starts after this has written none of the files listed.
-  if not sharedNow(cache):
-    cleanUp(@[], halves)
-
-proc lives(p: Process): bool =
-  ## Whether `p` is there or, on POSIX, anything else of the group that it leads.
-  result = p.running
-  when not defined(windows):
-    if not result: # its id goes to no other group while this one has a member
-      result = posix.kill(-p.processID.Pid, 0) == 0
-
-proc waitForEnd(ps: openArray[Process], seconds: int): seq[Process] =
-  ## Waits until all of `ps` are over, `seconds` at the latest, and returns those that are not.
-  ## One that was seen to be over is not asked about again: its id may be another's by then.
-  let started = epochTime()
-  result = @ps
-  result.keepItIf(it.lives)
-  while result.len > 0 and epochTime() - started < seconds.float:
-    sleep(20)
-    result.keepItIf(it.lives)
-
-when defined(windows):
-  proc killTree(p: Process) =
-    ## Kills p and everything it started.
+proc killTree(p: Process): bool =
+  ## Kills `p` and everything it started: on POSIX the process group that it leads, on Windows
+  ## what hangs together as parent and child. Whether `p` is over then: it is waited for
+  ## `killSeconds` at most, and nothing else is asked about.
+  when defined(windows):
     # taskkill as a program, not through a shell: its arguments only.
     var ok = false
     try:
@@ -332,29 +331,15 @@ when defined(windows):
       discard
     if not ok:
       p.kill # the --exec wrapper at least
-
-else:
-  proc signalTree(p: Process, sig: cint) =
-    ## Sends `sig` to the group that p leads.
-    if posix.kill(-p.processID.Pid, sig) != 0 and p.running:
-      discard posix.kill(p.processID.Pid, sig) # just started: it leads no group yet
-
-proc endTrees(ps: openArray[Process]): seq[Process] =
-  ## Ends `ps` and everything they started. Never waits without a limit: what cannot be stopped
-  ## is left behind, not waited for, and returned.
-  when defined(windows):
-    for p in ps:
-      if p.running:
-        p.killTree
-    result = waitForEnd(ps, killSeconds)
   else:
-    # Asked first: a test can itself have started testers, whose tests lead groups of their own.
-    for p in ps:
-      p.signalTree(SIGTERM)
-    let deaf = waitForEnd(ps, askSeconds)
-    for p in deaf:
-      p.signalTree(SIGKILL)
-    result = waitForEnd(deaf, killSeconds)
+    # `p` first: just started, it leads no group yet.
+    discard posix.kill(p.processID.Pid, SIGKILL)
+    discard posix.kill(-p.processID.Pid, SIGKILL)
+  # Not waitForExit with a limit: on POSIX it kills at the limit and then waits without one.
+  let started = epochTime()
+  while p.running and epochTime() - started < killSeconds.float:
+    sleep(5)
+  result = not p.running
 
 proc execMode() =
   ## tester --exec <log> <exe> [args]: run exe, its output (stdout and stderr) to log, and exit
@@ -504,9 +489,8 @@ proc main() =
   # Not before --check-args has left: `nim test` asks with it after a failed run, whose logs
   # are still to be read.
   catchStopSignals()
-  cleanUp(oldRuns(cache), oldBuildLists(cache))
+  cleanUp(oldRuns(cache) & endedBuilds(cache), oldBuildLists(cache))
   createDir(runDir)
-  removeHalfObjects(cache)
   var tmpDirs: seq[string]
 
   proc wrapped(log, exe: string, args: seq[string], tmp = ""): Process =
@@ -555,6 +539,7 @@ proc main() =
     for f in flags.splitFlags:
       args.add f
     args.add t.file
+    markBuild(cache / t.name)
     wrapped(t.compileLog, nim, args, freshTmp(t))
 
   proc run(t: Test): Process =
@@ -566,13 +551,16 @@ proc main() =
       wrapped(t.log, t.binary, @[], tmp)
 
   proc stopRun(running: seq[Running]) {.noreturn.} =
-    ## Leaves after a signal: ends `running`, removes what this run made, exits 128 + signal.
-    for p in endTrees(running.mapIt(it.p)):
-      echo "LEFT   pid ", p.processID, " (could not be stopped)"
-    # Before the removals, which can take long: a tester that starts meanwhile and this one
-    # would each see the other alive, and neither would remove them.
-    removeHalfObjects(cache)
-    cleanUp(tmpDirs, made())
+    ## Leaves after a signal: kills `running`, removes what this run made and the compiler
+    ## caches of the compiles it killed, exits 128 + signal.
+    var ended: seq[string]
+    for r in running:
+      let folder = cache / tests[r.idx].name
+      if not r.p.killTree:
+        echo "LEFT   pid ", r.p.processID, " (could not be stopped)"
+      elif builder(folder) == getCurrentProcessId(): # a compile; a test has no mark
+        ended.add folder
+    cleanUp(tmpDirs & ended, made())
     echo "tester: stopped by signal ", stopSignal
     exitWith(128 + stopSignal.int)
 
@@ -596,38 +584,43 @@ proc main() =
     result = newSeqWith(tests.len, Outcome(code: -1))
     var queue = idxs
     var running: seq[Running]
-    while queue.len > 0 or running.len > 0:
-      if stopSignal != 0:
-        stopRun(running)
-      # Several testers at once must not fill the machine.
-      while queue.len > 0 and running.len < parallel and
-          (running.len == 0 or memoryHolds(running.len + 1)):
-        let i = queue[0]
-        queue.delete(0)
-        running.add Running(idx: i, p: step(tests[i]), started: epochTime())
-      var k = 0
-      while k < running.len:
-        let r = running[k]
-        if not r.p.running:
-          result[r.idx] = Outcome(code: r.p.peekExitCode)
-          r.p.close
-          running.delete(k)
-          continue
-        if limit > 0 and epochTime() - r.started > limit.float:
-          let left = endTrees([r.p])
-          let f = open(tests[r.idx].log, fmAppend)
-          f.write "\n(timed out after " & $limit & "s" & (
-            if left.len > 0:
-            "; it could not be stopped: pid " & $r.p.processID & " left)\n"
-            else: ")\n"
-          )
-          f.close
-          r.p.close
-          result[r.idx] = Outcome(code: 124, hung: true)
-          running.delete(k)
-          continue
-        inc k
-      sleep(50)
+    try:
+      while queue.len > 0 or running.len > 0:
+        if stopSignal != 0:
+          stopRun(running)
+        # Several testers at once must not fill the machine.
+        while queue.len > 0 and running.len < parallel and
+            (running.len == 0 or memoryHolds(running.len + 1)):
+          let i = queue[0]
+          queue.delete(0)
+          running.add Running(idx: i, p: step(tests[i]), started: epochTime())
+        var k = 0
+        while k < running.len:
+          let r = running[k]
+          if not r.p.running:
+            result[r.idx] = Outcome(code: r.p.peekExitCode)
+            r.p.close
+            unmarkBuild(cache / tests[r.idx].name) # of a compile; a test has none
+            running.delete(k)
+            continue
+          if limit > 0 and epochTime() - r.started > limit.float:
+            let killed = r.p.killTree
+            let f = open(tests[r.idx].log, fmAppend)
+            f.write "\n(timed out after " & $limit & "s" & (
+              if killed: ")\n"
+              else: "; it could not be stopped: pid " & $r.p.processID & " left)\n"
+            )
+            f.close
+            r.p.close
+            result[r.idx] = Outcome(code: 124, hung: true)
+            running.delete(k)
+            continue
+          inc k
+        sleep(50)
+    finally:
+      # After an error of the tester's own: stopRun and the loop's end leave nothing here.
+      for r in running:
+        discard r.p.killTree
 
   # Compile everything first (the timeout is for running, not compiling); a file that does
   # not compile fails with the compiler's output as its log.
