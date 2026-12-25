@@ -11,11 +11,11 @@
 ## directly, by `nim c -r`, by `nim test` and by `nim testRelease`, which starts no danger run
 ## after a stopped release run. SIGTERM to `nim` alone ends `nim`, and the tester goes on to its
 ## report. A tester started with SIGHUP ignored, as `nohup` does, gets SIGHUP while its file runs
-## and goes on to the end. A compile marks its compiler cache with `building` and takes the mark
-## away when it ends; stopped while it compiles, the tester removes that cache; a starting tester
-## removes a cache with objects written in part whose mark names a tester that is gone, and
-## touches neither the mark nor the cache of one that lives, when it starts, compiles or is
-## stopped.
+## and goes on to the end. Stopped while it compiles, which has no time limit, the tester removes
+## the compiler cache of the compile it killed; stopped while a file runs, it keeps that file's. A
+## file whose objects were left in part fails at the link, passes at its second try, which builds
+## it in full, and is whole for the next run. Nothing else is built in full: neither beside a file
+## that does not compile nor when a file failed as it ran.
 ##
 ## On Linux this file adopts what its testers leave and never asks for it (prctl 36), as process
 ## 1 of a container that is no init does: every killed test stays a zombie. No stop may wait for
@@ -29,15 +29,15 @@
 ## handler put over an ignored SIGHUP; with the flag not looked at in runAll, or after it;
 ## without the SIGKILL to the group (a file and its child stay); with killTree asking the group,
 ## not its own child ("could not be stopped"); without the `finally` in runAll; with the exit by
-## `quit`; without the cleaning up after a stop; without the removal of ended builds at the
-## start, and with it for every mark; without the removal of the killed compile's cache, and
-## with it under another's mark; without the mark; with the mark not taken away after a compile,
-## with another's taken away, and with another's written over. With a file's input left open;
+## `quit`; without the cleaning up after a stop; without the removal of the killed compile's
+## cache, and with it for a file that ran; with the time limit for compiles too; with no compile
+## built in full after a failed one; with every compile built in full, and with that of a file
+## whose run failed. With a file's input left open;
 ## with the wrapper's exit by `quit`; without "signal" in the report; with an outcome that starts
 ## as 0; with the running files not counted; with no file run at all while memory is short; with
 ## a wrong NIM_DEV_MIN_GB passed over.
 
-import std/[os, osproc, posix, sequtils, streams, strtabs, strutils, times]
+import std/[algorithm, os, osproc, posix, sequtils, streams, strtabs, strutils, times]
 
 type
   Started = object
@@ -252,6 +252,7 @@ echo waited
 """,
     "tquick": "echo 1\n",
     "treads": "doAssert stdin.readAll == \"\"\n",
+    "tbroken": "echo undeclared\n",
     "tcrash": "import std/posix\ndiscard posix.raise(SIGSEGV)\n",
   }:
     writeFile(tests / name & ".nim", text)
@@ -394,6 +395,8 @@ proc checkHangup(): Finish =
     let calm = s.pidIn("calm")
     discard posix.kill(s.p.processID.Pid, SIGHUP)
     checkStopped(s, 1, 129, [calm])
+    doAssert dirExists(cacheOf(s.home) / "tcalm"),
+      "the cache of a file that only ran was removed"
 
 proc checkLate(): Finish =
   ## SIGTERM when the last file has ended.
@@ -412,61 +415,61 @@ proc checkBreaks(): Finish =
     let (o, code) = finish(s, [calm])
     doAssert code == 1 and "broken on purpose" in o, "exit " & $code & ":\n" & o
 
-proc checkCompiling(beside: bool): Finish =
-  ## SIGINT while a file compiles: the compiler is killed and its cache, where objects can be
-  ## written in part, is gone; with `beside`, the cache has meanwhile got the mark of another
-  ## tester that lives, and stays as it is.
-  let s = start(
-    fx / (if beside: "beside" else: "compiling"), testerExe, ["tcompile", "--once"]
-  )
+proc checkCompiling(): Finish =
+  ## SIGINT while a file compiles, longer than the time limit for a run: the compiler is killed
+  ## and its cache, where objects can be written in part, is gone.
+  let s = start(fx / "compiling", testerExe, ["tcompile", "--once", "--timeout:1"])
   result = proc() =
     let compiler = s.pidIn("compiler")
+    # The compiler makes the folder only after what tcompile.nim waits in.
     let folder = cacheOf(s.home) / "tcompile"
-    let mark = folder / "building"
-    doAssert fileExists(mark), "a compile without a mark"
-    if beside:
-      writeFile(mark, $getCurrentProcessId())
+    createDir(folder)
+    writeFile(folder / "part.o", "")
     discard posix.kill(s.p.processID.Pid, SIGINT)
     checkStopped(s, 2, 130, [compiler])
-    if beside:
-      doAssert fileExists(mark) and readFile(mark) == $getCurrentProcessId(),
-        "the cache of a tester that lives was removed"
-    else:
-      doAssert not dirExists(folder), "the cache of a killed compile was kept"
+    doAssert not dirExists(folder), "the cache of a killed compile was kept"
 
-proc checkMarks(): Finish =
-  ## A tester starts on objects written in part, as a compile killed with its tester leaves
-  ## them: beside the mark of a tester that is gone they are removed, and the run passes; beside
-  ## the mark of one that lives, here this file, nothing is touched, and the link fails.
-  let first = start(fx / "gone", testerExe, ["tquick", "--once"])
+proc objectTimes(home: string, names: openArray[string]): seq[(string, times.Time)] =
+  ## The object files of the throwaway files `names` and when each was written.
+  for name in names:
+    let objects =
+      toSeq(walkDirRec(cacheOf(home) / name)).filterIt(it.endsWith(".o")).sorted
+    doAssert objects.len > 0, "no objects of " & name
+    for file in objects:
+      result.add (file, getLastModificationTime(file))
+
+proc checkMended(): Finish =
+  ## A file that passed, then with its main object emptied, as a compile killed together with its
+  ## tester leaves one: the next run mends it, and the one after that needs no second try.
+  let first = start(fx / "mended", testerExe, ["tquick", "--once"])
   result = proc() =
     let (o, code) = finish(first)
     doAssert code == 0, o
-    let folder = cacheOf(first.home) / "tquick"
-    doAssert not fileExists(folder / "building"),
-      "the mark of a compile that ended by itself was kept"
-    let objects = toSeq(walkDirRec(folder)).filterIt(it.endsWith(".o"))
-    doAssert objects.len > 0
-    for file in objects:
-      writeFile(file, "written in part")
-    copyDir(fx / "gone", fx / "lives")
-    let over = startProcess("/bin/sh", args = ["-c", "exit 0"])
-    discard over.waitForExit
-    writeFile(folder / "building", $over.processID)
-    over.close
-    let mark = cacheOf(fx / "lives") / "tquick" / "building"
-    writeFile(mark, $getCurrentProcessId())
-    let gone = start(fx / "gone", testerExe, ["tquick", "--once"])
-    let lives = start(fx / "lives", testerExe, ["tquick", "--once"])
-    let (mended, mendedCode) = finish(gone)
-    doAssert mendedCode == 0,
-      "objects written in part were kept beside the mark of a tester that is gone:\n" &
-        mended
-    let (kept, keptCode) = finish(lives)
-    doAssert keptCode == 1 and "FAIL   tquick" in kept,
-      "the cache of a tester that lives was removed:\n" & kept
-    doAssert fileExists(mark) and readFile(mark) == $getCurrentProcessId(),
-      "the mark of a tester that lives was removed or written over"
+    let objects = objectTimes(first.home, ["tquick"]).mapIt(it[0])
+    let main = objects.filterIt(it.endsWith("tquick.nim.c.o"))
+    doAssert main.len == 1, $objects
+    writeFile(main[0], "")
+    let (mended, mendedCode) = finish(start(first.home, testerExe, ["tquick"]))
+    doAssert mendedCode == 0 and "FLAKY  tquick" in mended,
+      "an object written in part (exit " & $mendedCode & "):\n" & mended
+    let (whole, wholeCode) = finish(start(first.home, testerExe, ["tquick", "--once"]))
+    doAssert wholeCode == 0 and "PASS   tquick" in whole,
+      "after the run that mended it (exit " & $wholeCode & "):\n" & whole
+
+proc checkBroken(): Finish =
+  ## A file that does not compile, beside one that passes and one that fails as it runs: each
+  ## failed one gets its second try, and the objects of the other two are not written again.
+  const others = ["tquick", "tcrash"]
+  let first = start(fx / "broken", testerExe, @others & "--once")
+  result = proc() =
+    let (o, firstCode) = finish(first)
+    doAssert firstCode == 1 and "PASS   tquick" in o, o
+    let before = objectTimes(first.home, others)
+    let (again, code) = finish(start(first.home, testerExe, @others & "tbroken"))
+    doAssert code == 1 and "FAIL   tbroken (exit 1, log " in again and
+      again.count("first run: ") == 2, "exit " & $code & ":\n" & again
+    doAssert objectTimes(first.home, others) == before,
+      "objects of a file that had compiled were written again"
 
 proc byHand(home: string, names: openArray[string]): Started =
   ## Builds and runs the tester as one does by hand, in a group of its own as a terminal gives
@@ -538,7 +541,8 @@ proc checkAll() =
   checkWrapper()
   checkReserve()
   let checks = [
-    checkMarks(),
+    checkMended(),
+    checkBroken(),
     checkTasks(),
     checkEnds(),
     checkMemory(),
@@ -549,8 +553,7 @@ proc checkAll() =
     checkHangup(),
     checkLate(),
     checkBreaks(),
-    checkCompiling(beside = false),
-    checkCompiling(beside = true),
+    checkCompiling(),
     checkByHand(),
     checkNimAlone(),
   ]

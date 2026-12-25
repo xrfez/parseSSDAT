@@ -76,13 +76,11 @@
 ## its programs until that later run. An error of the tester's own while files run (a full disk)
 ## ends it with that error: it kills what runs and leaves the rest as a killed one does.
 ## A compile that is killed can leave object files that are empty or written in part, which the
-## compiler takes for finished: every later run would fail at the link. So a compile is marked
-## while it runs: the file `building` in its compiler cache holds the tester's process id and
-## goes when the compile has ended by itself. A stopped tester removes the compiler cache of
-## each compile it killed, and a starting one each cache whose mark names a tester that is gone,
-## for the next compile to fill anew. A mark of another tester that lives is left alone, with
-## its cache: that tester may be compiling there, and a compile that starts beside it gets no
-## mark of its own.
+## compiler takes for finished: the link then fails. So a stopped tester removes the compiler
+## cache of each compile it killed, for the next one to fill anew; and what failed to compile is
+## built in full at its second try, whatever its cache holds, and reported FLAKY when it passes
+## then. With --once or --compile-only there is no second try: a plain run mends the
+## cache, or removing the folder in it that has the file's name.
 ## The tester's own compiler cache is bin/tester-cache in the checkout (tests/tester.nims);
 ## `nim test` and the other tasks use bin/tester-task-cache.
 ## A failing file is run once more; if it then passes it is reported FLAKY (a bug
@@ -103,8 +101,6 @@ else:
 
 const
   project = "parseSSDAT" ## names the cache and temporary folders
-  buildMark = "building"
-    ## the file in a compiler cache that names the tester whose compile writes there
   fileKb = 500 * 1024
     ## the memory that one file is counted at. Measured with 32 cores, all its processes
     ## together: tseg.nim 482 MB to compile for release and 395 MB for debug, tvendor.nim 456 MB
@@ -117,6 +113,8 @@ type
     log, failLog, compileLog: string
       ## failLog: the first run's log, when there was a second
     display, alone, notWindows: bool
+    compileFailed: bool
+      ## in this run: its objects may be written in part, so the next compile is in full
 
   Running = object
     idx: int
@@ -266,37 +264,6 @@ proc oldBuildLists(cache: string): seq[string] =
         if ext == ".json" and pid > 0:
           if pid.isEarlier:
             result.add file
-
-proc builder(folder: string): int =
-  ## The process id of the tester whose compile the compiler cache `folder` is marked with, 0
-  ## when it has no mark.
-  try:
-    result = pidAfter("", readFile(folder / buildMark).strip)
-  except IOError:
-    result = 0
-
-proc markBuild(folder: string) =
-  ## Marks the compiler cache `folder` as written by a compile of this tester, unless another
-  ## tester that lives has marked it.
-  let other = builder(folder)
-  if other == 0 or other.isEarlier:
-    createDir(folder)
-    writeFile(folder / buildMark, $getCurrentProcessId())
-
-proc unmarkBuild(folder: string) =
-  ## Takes this tester's mark from the compiler cache `folder`: what is there is whole.
-  if builder(folder) == getCurrentProcessId():
-    removeFile(folder / buildMark)
-
-proc endedBuilds(cache: string): seq[string] =
-  ## The compiler caches in `cache` that a compile of a tester that is gone was writing when it
-  ## was ended: their object files may be written in part.
-  for kind, dir in walkDir(cache):
-    if kind == pcDir:
-      let pid = builder(dir)
-      if pid > 0:
-        if pid.isEarlier:
-          result.add dir
 
 proc cleanUp(dirs, files: seq[string]) =
   ## Removes what this run or an old one made. What cannot be removed (on Windows a file that a
@@ -489,7 +456,7 @@ proc main() =
   # Not before --check-args has left: `nim test` asks with it after a failed run, whose logs
   # are still to be read.
   catchStopSignals()
-  cleanUp(oldRuns(cache) & endedBuilds(cache), oldBuildLists(cache))
+  cleanUp(oldRuns(cache), oldBuildLists(cache))
   createDir(runDir)
   var tmpDirs: seq[string]
 
@@ -538,8 +505,9 @@ proc main() =
     ]
     for f in flags.splitFlags:
       args.add f
+    if t.compileFailed:
+      args.add "--forceBuild"
     args.add t.file
-    markBuild(cache / t.name)
     wrapped(t.compileLog, nim, args, freshTmp(t))
 
   proc run(t: Test): Process =
@@ -550,16 +518,15 @@ proc main() =
     else:
       wrapped(t.log, t.binary, @[], tmp)
 
-  proc stopRun(running: seq[Running]) {.noreturn.} =
-    ## Leaves after a signal: kills `running`, removes what this run made and the compiler
-    ## caches of the compiles it killed, exits 128 + signal.
+  proc stopRun(running: seq[Running], compiling: bool) {.noreturn.} =
+    ## Leaves after a signal: kills `running`, removes what this run made and, when those were
+    ## `compiling`, their compiler caches, exits 128 + signal.
     var ended: seq[string]
     for r in running:
-      let folder = cache / tests[r.idx].name
       if not r.p.killTree:
         echo "LEFT   pid ", r.p.processID, " (could not be stopped)"
-      elif builder(folder) == getCurrentProcessId(): # a compile; a test has no mark
-        ended.add folder
+      if compiling:
+        ended.add cache / tests[r.idx].name
     cleanUp(tmpDirs & ended, made())
     echo "tester: stopped by signal ", stopSignal
     exitWith(128 + stopSignal.int)
@@ -576,10 +543,10 @@ proc main() =
     except IOError, ValueError:
       discard
 
-  # Runs `step` for each index, `parallel` at a time; `limit` seconds each (0: none).
-  proc runAll(
-      idxs: seq[int], parallel: int, step: proc(t: Test): Process, limit: int
-  ): seq[Outcome] =
+  # Compiles the file of each index or runs its program, `parallel` at a time. The timeout is
+  # for running, not compiling.
+  proc runAll(idxs: seq[int], parallel: int, compiling: bool): seq[Outcome] =
+    let limit = if compiling: 0 else: timeout # in seconds, 0: none
     # One that nobody sets reads as failed.
     result = newSeqWith(tests.len, Outcome(code: -1))
     var queue = idxs
@@ -587,20 +554,24 @@ proc main() =
     try:
       while queue.len > 0 or running.len > 0:
         if stopSignal != 0:
-          stopRun(running)
+          stopRun(running, compiling)
         # Several testers at once must not fill the machine.
         while queue.len > 0 and running.len < parallel and
             (running.len == 0 or memoryHolds(running.len + 1)):
           let i = queue[0]
           queue.delete(0)
-          running.add Running(idx: i, p: step(tests[i]), started: epochTime())
+          let p =
+            if compiling:
+              compile(tests[i])
+            else:
+              run(tests[i])
+          running.add Running(idx: i, p: p, started: epochTime())
         var k = 0
         while k < running.len:
           let r = running[k]
           if not r.p.running:
             result[r.idx] = Outcome(code: r.p.peekExitCode)
             r.p.close
-            unmarkBuild(cache / tests[r.idx].name) # of a compile; a test has none
             running.delete(k)
             continue
           if limit > 0 and epochTime() - r.started > limit.float:
@@ -622,19 +593,20 @@ proc main() =
       for r in running:
         discard r.p.killTree
 
-  # Compile everything first (the timeout is for running, not compiling); a file that does
-  # not compile fails with the compiler's output as its log.
+  # Compile everything first; a file that does not compile fails with the compiler's output as
+  # its log.
   proc test(idxs: seq[int], parallel: int): seq[Outcome] =
-    result = runAll(idxs, parallel, compile, 0)
+    result = runAll(idxs, parallel, compiling = true)
     var ok: seq[int]
     for i in idxs:
       if result[i].code == 0:
         ok.add i
       else:
+        tests[i].compileFailed = true
         copyFile(tests[i].compileLog, tests[i].log)
     if compileOnly:
       return
-    let ran = runAll(ok, parallel, run, timeout)
+    let ran = runAll(ok, parallel, compiling = false)
     for i in ok:
       result[i] = ran[i]
 
@@ -670,7 +642,7 @@ proc main() =
     failed = still
   cleanUp(tmpDirs, made())
   if stopSignal != 0: # too late for runAll
-    stopRun(@[])
+    stopRun(@[], compiling = false)
 
   proc why(o: Outcome): string =
     if o.hung:
