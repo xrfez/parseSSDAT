@@ -13,9 +13,15 @@
 ## not removed, or removed before --check-args leaves, or while their tester lives, or when its
 ## process may not be asked about; with a folder whose name holds no process id not passed over;
 ## with the folder of an earlier tester of the same process id kept; with the programs not
-## removed, or their build lists, at the next start, or those of a living tester removed.
+## removed, or their build lists, at the next start, or those of a living tester removed; with the
+## programs that a killed tester leaves not waited for; with the tester that waits not ended after
+## a failed check; with the error of the last removal not caught, which hid the check that failed.
 
-import std/[algorithm, os, osproc, sequtils, streams, strutils]
+import std/[algorithm, os, osproc, sequtils, streams, strutils, times]
+when defined(windows):
+  import std/winlean
+else:
+  import std/posix
 
 proc startByHand(checkout: string, args: openArray[string]): Process =
   ## Starts building and running the tester of `checkout` as one does by hand: nothing says
@@ -87,6 +93,37 @@ proc namedLogs(output: string): seq[string] =
     if ", log " in line:
       result.add line.split(", log ")[1].strip(leading = false, chars = {')'})
 
+proc letEnd(waiting: Process, state, who: string): (string, int) =
+  ## Lets the test that `startWaiting` left in its wait as `who` end, and with it its tester:
+  ## everything that one printed and its exit code. It raises nothing, for it runs in a `finally`.
+  try:
+    writeFile(state / who & ".go", "")
+    result = finish(waiting)
+  except CatchableError as e:
+    echo "LEFT   the tester run as ", who, " (", e.msg.splitLines.join(" "), ")"
+    result = (e.msg, -1)
+
+proc isOver(pid: int): bool =
+  ## Whether the process `pid` has ended, asked as tests/tester.nim does.
+  when defined(windows):
+    const errorInvalidParameter = 87'i32 # what OpenProcess says of an id nobody has
+    let h = openProcess(SYNCHRONIZE.DWORD, 0, pid.DWORD)
+    if h == 0:
+      result = getLastError() == errorInvalidParameter
+    else: # a process that has ended keeps its id while somebody holds a handle to it
+      result = waitForSingleObject(h, 0) == WAIT_OBJECT_0
+      discard closeHandle(h)
+  else:
+    result = posix.kill(pid.Pid, 0) != 0 and errno == ESRCH
+
+proc waitUntilOver(pids: openArray[int], seconds: int) =
+  ## Returns when each of `pids` has ended.
+  let started = epochTime()
+  for pid in pids:
+    while not pid.isOver and epochTime() - started < seconds.float:
+      sleep 20
+    doAssert pid.isOver, "process " & $pid & " has not ended after " & $seconds & " s"
+
 proc startWaiting(checkout, state, who, args: string): Process =
   ## Starts a tester on tkeep.nim as `who`; returns when that file has run into its wait.
   putEnv("FX_WHO", who)
@@ -106,8 +143,21 @@ proc writeKeep(checkout: string) =
     checkout / "tests" / "tkeep.nim",
     """
 import std/os
+when defined(windows):
+  import std/winlean
+  proc ntQueryInformationProcess(
+    process: Handle, class: cint, info: pointer, size: uint32, written: pointer
+  ): int32 {.stdcall, dynlib: "ntdll", importc: "NtQueryInformationProcess".}
+  proc getppid(): uint =
+    var info: array[6, uint] # PROCESS_BASIC_INFORMATION; the parent's id comes last
+    doAssert ntQueryInformationProcess(
+      getCurrentProcess(), 0, info.addr, sizeof(info).uint32, nil) == 0
+    info[5]
+else:
+  import std/posix
 let mine = getEnv("FX_STATE") / getEnv("FX_WHO")
 echo "run by ", getEnv("FX_WHO")
+writeFile(mine & ".pids", $getCurrentProcessId() & " " & $getppid())
 writeFile(mine & ".program", getAppFilename())
 if fileExists(mine & ".ran"):
   writeFile(mine & ".waits", "")
@@ -121,16 +171,21 @@ quit 1
   )
 
 proc killedTester(checkout, state: string): string =
-  ## Kills a tester while its test runs; returns the program that this leaves.
+  ## Kills a tester while its test runs, then lets the test end; returns the program that this
+  ## leaves. By then the test and the tester's --exec that ran it have ended: Windows removes
+  ## neither the file of a program that runs nor a log that one holds open.
   writeFile(state / "killed.ran", "") # so that the first try waits
   let p = startWaiting(checkout, state, "killed", "tkeep --once")
   p.kill
   discard p.waitForExit
   p.close
+  writeFile(state / "killed.go", "")
+  waitUntilOver(
+    readFile(state / "killed.pids").splitWhitespace.mapIt(it.parseInt), seconds = 30
+  )
   result = readFile(state / "killed.program")
   doAssert fileExists(result), "a killed tester leaves no program: " & result
   doAssert fileExists(buildList(result)), "the compiler keeps no " & buildList(result)
-  writeFile(state / "killed.go", "")
 
 proc startOnOldRun(checkout, cache: string): (string, int) =
   ## Runs tsame.nim. On POSIX the tester finds a run folder with its own process id: the shell
@@ -156,15 +211,18 @@ proc checkSideBySide(checkout, state: string) =
     createDir(cache / name)
   # `one` has failed once and is in its second try while `two` starts and ends.
   let one = startWaiting(checkout, state, "one", "tkeep")
-  doAssert not fileExists(left), "a killed tester's program was kept: " & left
-  doAssert not fileExists(buildList(left)), "a killed tester's build list was kept"
-  putEnv("FX_WHO", "two")
-  let (outTwo, codeTwo) = tester(checkout, "tkeep --once")
-  let program = readFile(state / "one.program")
-  doAssert fileExists(program), "a running tester's program was removed: " & program
-  doAssert fileExists(buildList(program)), "a running tester's build list was removed"
-  writeFile(state / "one.go", "")
-  let (outOne, codeOne) = finish(one)
+  var outOne, outTwo = ""
+  var codeOne, codeTwo = -1
+  try:
+    doAssert not fileExists(left), "a killed tester's program was kept: " & left
+    doAssert not fileExists(buildList(left)), "a killed tester's build list was kept"
+    putEnv("FX_WHO", "two")
+    (outTwo, codeTwo) = tester(checkout, "tkeep --once")
+    let program = readFile(state / "one.program")
+    doAssert fileExists(program), "a running tester's program was removed: " & program
+    doAssert fileExists(buildList(program)), "a running tester's build list was removed"
+  finally: # after a failure too: what still runs keeps its folder from being removed
+    (outOne, codeOne) = letEnd(one, state, "one")
   delEnv("FX_WHO")
   removeFile(checkout / "tests" / "tkeep.nim") # the runs after this take every file
 
@@ -192,6 +250,14 @@ proc checkSideBySide(checkout, state: string) =
     doAssert not fileExists(folder / "stale"),
       "the folder of an earlier tester with the same process id was kept: " & folder
 
+proc removeAtEnd(dir: string) =
+  ## Removes `dir` in the `finally` of a check. What stays is named in one line: an error raised
+  ## there would take the place of the one that says what failed.
+  try:
+    removeDir(dir)
+  except OSError as e:
+    echo "LEFT   ", dir, " (", e.msg.splitLines.join(" "), ")"
+
 proc main() =
   let fx = getTempDir() / "parseSSDAT-ttesterpairs-" & $getCurrentProcessId()
   let state = fx / "state"
@@ -213,6 +279,6 @@ proc main() =
   finally:
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
-    removeDir(fx)
+    removeAtEnd(fx)
 
 main()

@@ -18,7 +18,8 @@
 ## their build lists, at the end; with the temporary folder in place of the user's cache folder;
 ## with the last line printed for a run that an option narrowed; with a helper file taken for a
 ## test; without the SKIP line; with the error of a directory's or a program's removal not
-## caught; with the hung file not killed.
+## caught; with the hung file not killed; with one tester's failed build reported while the other
+## still compiled; with the error of the last removal not caught, which hid the check that failed.
 
 import std/[algorithm, monotimes, os, osproc, sequtils, streams, strutils, times]
 
@@ -45,10 +46,14 @@ proc buildTesters(checkouts: openArray[string]) =
       ],
       options = {poStdErrToStdOut},
     )
+  var failed: seq[string]
   for p in running:
     let output = p.outputStream.readAll
-    doAssert p.waitForExit == 0, output
+    if p.waitForExit != 0:
+      failed.add output
     p.close
+  # Only now: a compiler that still ran would write in the folder that a failure removes.
+  doAssert failed.len == 0, failed.join("\n")
 
 proc runFolders(cache: string): seq[string] =
   toSeq(walkDirs(cache / "run-*")).sorted
@@ -218,6 +223,14 @@ proc checkArguments(checkout: string) =
     doAssert code == 2 and says in o, args & " (exit " & $code & "):\n" & o
     doAssert "tester: " in o and "Traceback" notin o, args & ":\n" & o
 
+proc removeAtEnd(dir: string) =
+  ## Removes `dir` in the `finally` of a check. What stays is named in one line: an error raised
+  ## there would take the place of the one that says what failed.
+  try:
+    removeDir(dir)
+  except OSError as e:
+    echo "LEFT   ", dir, " (", e.msg.splitLines.join(" "), ")"
+
 proc main() =
   let fx = getTempDir() / "parseSSDAT-ttester-" & $getCurrentProcessId()
   let tests = fx / "tests"
@@ -305,6 +318,6 @@ proc main() =
   finally:
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
-    removeDir(fx)
+    removeAtEnd(fx)
 
 main()

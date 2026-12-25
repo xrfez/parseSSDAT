@@ -12,7 +12,8 @@
 ## of config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
 ## replacing the first; with the tester built as bin/tester; without --nimcache there; with the
 ## task's --flags before the caller's, in `testRelease` and in `asan`; with old logs removed
-## before --check-args leaves; with NIM_DEV_MIN_GB read when the first file starts.
+## before --check-args leaves; with NIM_DEV_MIN_GB read when the first file starts;
+## with the error of the last removal not caught, which hid the check that failed.
 
 import std/[os, osproc, sequtils, strutils, times]
 
@@ -34,6 +35,14 @@ proc checkAsanFlags(checkout: string, task: proc(args, dir: string): (string, in
     given[2].startsWith("argument --flags:--cc:clang "),
     "the task's flags do not come last: " & $given
   doAssert given[2].endsWith("--passL:-fsanitize=address"), $given
+
+proc removeAtEnd(dir: string) =
+  ## Removes `dir` in the `finally` of a check. What stays is named in one line: an error raised
+  ## there would take the place of the one that says what failed.
+  try:
+    removeDir(dir)
+  except OSError as e:
+    echo "LEFT   ", dir, " (", e.msg.splitLines.join(" "), ")"
 
 proc main() =
   let fx = getTempDir() / "parseSSDAT-ttasks-" & $getCurrentProcessId()
@@ -125,6 +134,6 @@ doAssert defined(extra)
     delEnv("NIM_DEV_MIN_GB")
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
-    removeDir(fx)
+    removeAtEnd(fx)
 
 main()
