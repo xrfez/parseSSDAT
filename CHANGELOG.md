@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- SEG-D files are 32 bytes shorter for each trace with parseSEG 0.28.0 and later, 0.30.0
+  included. The Timestamp block (0x42) is left out when all traces start at the record's
+  time zero. The trigger time stays in the general header and reads back the same to the
+  microsecond, as do the delay, the samples and the record number. A reader that takes the
+  time only from a trace's Timestamp block finds none.
+- SEG-Y files are byte for byte the same with either version.
+- `atlas.lock` locks parseSEG 0.30.0. `requires` stays `>= 0.19.1`: the library builds with
+  either version, and the version in use decides the SEG-D bytes.
+
 ## 0.1.1 - 2026-11-22
 
 - Fixed: the vendor maps `parseSSDAT-segy-1` and `parseSSDAT-segd-1` (now map version 2)
