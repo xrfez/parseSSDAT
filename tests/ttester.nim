@@ -3,17 +3,21 @@
 ## keeps the failing run's output; every compile and every run gets its own temporary
 ## directory, between files, retries and testers, and the tester removes them; only a file the
 ## tester killed is reported as timed out (one that exits 124 itself is not), and it is killed,
-## not waited for; bad options and a -r in --flags are argument errors; the line
-## "All test files completed." ends a run of every file that passed, and no other; two checkouts
-## with one XDG_CACHE_HOME, tested at the same time, each run their own programs; a program is
-## named for its tester and removed with it. What the tasks of config.nims add is in ttasks.nim.
+## not waited for; bad options, a -r in --flags and a name that is no test file are argument
+## errors; a named file that an option leaves out is printed as SKIP; a temporary directory or
+## a program that cannot be removed is named and costs no report; the line "All test files
+## completed." ends a run of every file that passed, and no other; two checkouts with one
+## XDG_CACHE_HOME, tested at the same time, each run their own programs; a program is named for
+## its tester and removed with it. What the tasks of config.nims add is in ttasks.nim.
 ##
 ## Seen to fail: with the last line printed for a named run, or with failures, or by
 ## --compile-only; with NIM_TEST_FLAGS set to the flags as typed; with --check-args running
 ## the tests; with the checkout's path taken out of the cache folder's hash; with the process id
-## taken out of a program's name; with the programs not removed.
+## taken out of a program's name; with the programs not removed; with the last line printed for a
+## run that an option narrowed; with a helper file taken for a test; without the SKIP line; with
+## the error of a directory's or a program's removal not caught; with the hung file not killed.
 
-import std/[algorithm, os, osproc, sequtils, streams, strutils]
+import std/[algorithm, monotimes, os, osproc, sequtils, streams, strutils, times]
 
 proc startBuild(checkout: string): Process =
   ## Starts building the tester of `checkout`, with a compiler cache of its own.
@@ -29,6 +33,13 @@ proc startBuild(checkout: string): Process =
     ],
     options = {poStdErrToStdOut},
   )
+
+proc tester(checkout, args: string): (string, int) =
+  ## The built tester itself, so its own exit code is seen (`nim c -r` turns 2 into 1).
+  execCmdEx(quoteShell(checkout / "tests" / "tester".addFileExt(ExeExt)) & " " & args)
+
+proc completed(output: string): bool =
+  "All test files completed." in output
 
 proc finish(p: Process): (string, int) =
   ## Everything `p` printed and its exit code.
@@ -64,18 +75,56 @@ quit $1
     "two checkouts share a cache folder: " & $programs
   removeFile(one / "tests" / "tsame.nim") # the runs after this take every file
 
-proc main() =
-  let fx = getTempDir() / "parseSSDAT-ttester-" & $getCurrentProcessId()
-  let tests = fx / "tests"
-  let spaced = fx / "dir with space"
-  let state = fx / "state"
-  let other = fx / "other" # a second checkout
-  removeDir(fx)
-  for d in [tests, spaced, state, other / "tests"]:
-    createDir(d)
-  let here = currentSourcePath().parentDir
-  for checkout in [fx, other]:
-    copyFile(here / "tester.nim", checkout / "tests" / "tester.nim")
+proc checkLeftOut(checkout: string) =
+  ## Files that an option leaves out, in a checkout that holds tsame.nim only.
+  let tests = checkout / "tests"
+  writeFile(tests / "talone.nim", "## Runs alone: a throwaway file\n")
+  for (option, count) in [
+    ("--no-display", "2 of 2"), ("--no-timing", "1 of 1"), ("--only-timing", "1 of 1")
+  ]:
+    let (o, code) = tester(checkout, option)
+    doAssert code == 0 and count & " passed" in o, option & " (exit " & $code & "):\n" & o
+    doAssert not completed(o), option & " claims a complete run:\n" & o
+  # Written only now: it is never run, so no window opens.
+  writeFile(tests / "tscreen.nim", "## Needs display: a throwaway file\n")
+  for (option, skipped) in [
+    ("--no-display", "tscreen"), ("--no-timing", "talone"), ("--only-timing", "tsame")
+  ]:
+    let (o, code) = tester(checkout, "talone tsame tscreen --check-args " & option)
+    doAssert code == 0 and "SKIP   " & skipped & " (" & option & ")" in o,
+      option & " (exit " & $code & "):\n" & o
+
+proc checkUnremovable(checkout, state: string) =
+  ## A test that puts a file in the place of its temporary directory, and a directory in the
+  ## place of its program: removing either fails, for any user. Windows does not let a running
+  ## program be replaced, so there it is the temporary directory only.
+  writeFile(
+    checkout / "tests" / "tgone.nim",
+    """
+import std/os
+let t = getTempDir().normalizePathEnd
+writeFile(getEnv("FX_STATE") / "gone", t)
+removeDir(t)
+writeFile(t, "")
+when not defined(windows):
+  let program = getAppFilename()
+  writeFile(getEnv("FX_STATE") / "goneprogram", program)
+  removeFile(program)
+  createDir(program)
+""",
+  )
+  let (o, code) = tester(checkout, "tgone --once")
+  let left = readFile(state / "gone")
+  removeFile(left)
+  doAssert code == 0 and "PASS   tgone" in o and "1 of 1 passed" in o,
+    "exit " & $code & ":\n" & o
+  doAssert o.splitLines.countIt(it.startsWith("LEFT   " & left & " (")) == 1, o
+  when not defined(windows):
+    let program = readFile(state / "goneprogram")
+    doAssert o.splitLines.countIt(it.startsWith("LEFT   " & program & " (")) == 1, o
+
+proc writeFirstTests(tests, spaced: string) =
+  ## The test files of the first two runs, and the module in `spaced` that tquoted.nim imports.
   writeFile(spaced / "spacemod.nim", "proc spaced*(): int = 7\n")
   writeFile(
     tests / "tquoted.nim",
@@ -125,15 +174,59 @@ if not fileExists(mark):
 echo "second run ok"
 """,
   )
+
+proc checkNothingShared(state: string) =
+  ## After the first two runs: what the test files recorded of their directories and programs.
+  let dirs = readFile(state / "dirs").strip.splitLines
+  doAssert dirs.len == 3, $dirs # ta and tb, then ta again
+  doAssert dirs.deduplicate.len == 3,
+    "a temporary directory was shared: " & $dirs.sorted
+  # Compiles: ta, tb, tflaky and its retry, then ta and tflaky again.
+  let cdirs = readFile(state / "cdirs").strip.splitLines
+  doAssert cdirs.len == 6, $cdirs
+  doAssert (cdirs & dirs).deduplicate.len == 9,
+    "a compile's temporary directory was shared: " & $cdirs.sorted
+  for d in cdirs & dirs:
+    doAssert d.len > 0 and not dirExists(d), "temporary directory left behind: " & d
+  let programs = readFile(state / "programs").strip.splitLines
+  doAssert programs.len == 3, $programs # as `dirs`
+  doAssert programs.deduplicate.len == 3,
+    "two testers gave a program the same name: " & $programs
+  for p in programs:
+    doAssert not fileExists(p), "program left behind: " & p
+
+proc checkArguments(checkout: string) =
+  ## Argument errors: exit 2 with the option or name in question, nothing compiled or run.
+  writeFile(checkout / "tests" / "helper.nim", "")
+  for (args, says) in [
+    ("t124 --compile-only --flags:-r", "must not contain -r"),
+    ("t124 --jobs:many", "--jobs needs a whole number"),
+    ("t124 --timeout:", "--timeout needs a whole number"),
+    ("t124 helper", "no test named helper"),
+    ("t124 tester", "no test named tester"),
+  ]:
+    let (o, code) = tester(checkout, args)
+    doAssert code == 2 and says in o, args & " (exit " & $code & "):\n" & o
+    doAssert "tester: " in o and "Traceback" notin o, args & ":\n" & o
+
+proc main() =
+  let fx = getTempDir() / "parseSSDAT-ttester-" & $getCurrentProcessId()
+  let tests = fx / "tests"
+  let spaced = fx / "dir with space"
+  let state = fx / "state"
+  let other = fx / "other" # a second checkout
+  removeDir(fx)
+  for d in [tests, spaced, state, other / "tests"]:
+    createDir(d)
+  let here = currentSourcePath().parentDir
+  for checkout in [fx, other]:
+    copyFile(here / "tester.nim", checkout / "tests" / "tester.nim")
+  writeFirstTests(tests, spaced)
   putEnv("FX_STATE", state)
   putEnv("XDG_CACHE_HOME", fx / "cache")
   let pathFlag = quoteShell("--flags:--path:\"" & spaced & "\"")
-  let testerExe = tests / "tester".addFileExt(ExeExt)
   proc tester(args: string): (string, int) =
-    # The built tester itself, so its own exit code is seen (`nim c -r` turns 2 into 1).
-    execCmdEx(quoteShell(testerExe) & " " & args)
-  proc completed(output: string): bool =
-    "All test files completed." in output
+    tester(fx, args)
 
   try:
     for build in [startBuild(fx), startBuild(other)]:
@@ -157,23 +250,7 @@ echo "second run ok"
     doAssert code2 == 0, "second tester run failed:\n" & out2
     doAssert not completed(out2), "a run of named files claims to be complete:\n" & out2
     doAssert not fileExists(cache / "tflaky.fail.log"), "a stale failure log was kept"
-    let dirs = readFile(state / "dirs").strip.splitLines
-    doAssert dirs.len == 3, $dirs # ta and tb, then ta again
-    doAssert dirs.deduplicate.len == 3,
-      "a temporary directory was shared: " & $dirs.sorted
-    # Compiles: ta, tb, tflaky and its retry, then ta and tflaky again.
-    let cdirs = readFile(state / "cdirs").strip.splitLines
-    doAssert cdirs.len == 6, $cdirs
-    doAssert (cdirs & dirs).deduplicate.len == 9,
-      "a compile's temporary directory was shared: " & $cdirs.sorted
-    for d in cdirs & dirs:
-      doAssert d.len > 0 and not dirExists(d), "temporary directory left behind: " & d
-    let programs = readFile(state / "programs").strip.splitLines
-    doAssert programs.len == 3, $programs # as `dirs`
-    doAssert programs.deduplicate.len == 3,
-      "two testers gave a program the same name: " & $programs
-    for p in programs:
-      doAssert not fileExists(p), "program left behind: " & p
+    checkNothingShared(state)
     for n in ["ta", "tb", "tflaky"]: # done with; the runs below take every file
       removeFile(tests / n & ".nim")
     checkTwoCheckouts(fx, other, state)
@@ -185,31 +262,31 @@ echo "second run ok"
     doAssert not completed(built), "--compile-only claims a complete run:\n" & built
     let (checked, checkedCode) = tester("t124 --once --check-args")
     doAssert checkedCode == 0, "exit " & $checkedCode & ":\n" & checked
-    # tslow leaves a marker if it ever wakes: a tester that waits for it instead of killing it
-    # (or whose kill fails) is caught, at once or a few seconds later.
-    writeFile(
-      tests / "tslow.nim",
-      "import std/os\nsleep 6_000\n" &
-        "writeFile(getEnv(\"FX_STATE\") / \"woke\", \"\")\n",
-    )
-    let (out3, code3) = tester("--once --timeout:2 " & pathFlag)
+    let (out3, code3) = tester("--once " & pathFlag)
     doAssert code3 == 1, out3
     doAssert not completed(out3), "a failed run claims to be complete:\n" & out3
     doAssert "FAIL   t124 (exit 124," in out3,
       "an exit 124 reported as a timeout:\n" & out3
-    doAssert "FAIL   tslow (timed out after 2s," in out3, out3
-    doAssert not fileExists(state / "woke"), "the hung file ran to its end:\n" & out3
-    sleep 5_000
+    # tslow leaves a marker if it ever wakes: a tester that waits for it instead of killing it
+    # (or whose kill fails) is caught, at once or by the last check below. On a busy machine the
+    # tester still has 20 s after the time limit to kill it.
+    writeFile(
+      tests / "tslow.nim",
+      "import std/os\nsleep 22_000\n" &
+        "writeFile(getEnv(\"FX_STATE\") / \"woke\", \"\")\n",
+    )
+    let (hung, hungCode) = tester("tslow --once --timeout:2")
+    let afterHung = getMonoTime()
+    doAssert hungCode == 1, hung
+    doAssert "FAIL   tslow (timed out after 2s," in hung, hung
+    doAssert not fileExists(state / "woke"), "the hung file ran to its end:\n" & hung
+    checkLeftOut(other)
+    checkUnremovable(other, state)
+    checkArguments(fx)
+    # tslow slept 22 s, from before its tester ended: had it lived, it would have woken by now.
+    while getMonoTime() - afterHung < initDuration(seconds = 25):
+      sleep 100
     doAssert not fileExists(state / "woke"), "the hung file was left running"
-    # Argument errors: exit 2 with the option named, nothing compiled or run.
-    for (args, says) in [
-      ("t124 --compile-only --flags:-r", "must not contain -r"),
-      ("t124 --jobs:many", "--jobs needs a whole number"),
-      ("t124 --timeout:", "--timeout needs a whole number"),
-    ]:
-      let (o, code) = tester(args)
-      doAssert code == 2 and says in o, args & " (exit " & $code & "):\n" & o
-      doAssert "tester: " in o and "Traceback" notin o, args & ":\n" & o
   finally:
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")

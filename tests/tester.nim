@@ -9,6 +9,9 @@
 ## an option it does not know when no name stands before it. For every file with an option,
 ## use the second form.
 ##
+## A name is that of a tests/t*.nim file; any other is an argument error. A named file that an
+## option or its own mark leaves out is printed as SKIP with the reason.
+##
 ## Options:
 ##   --jobs:N          parallel files (default: half the cores)
 ##   --timeout:S       seconds before a file counts as hung (default 300)
@@ -24,6 +27,9 @@
 ##                     test that no longer builds)
 ##   --check-args      check the names and options, then stop: exit 0, or 2 with the reason
 ##
+## NIM_DEV_MIN_GB (default 6): while the machine has fewer GB of memory available, no file is
+## started beside a running one. Only where /proc/meminfo exists.
+##
 ## A file's first comment lines can say:
 ##   ## Needs display: <why>     a window or GL context; under Xvfb when it exists
 ##   ## Runs alone: <why>        measures time: run after the others, one at a time
@@ -36,15 +42,18 @@
 ## are kept in a folder per checkout and --flags value, under XDG_CACHE_HOME when it is set:
 ## neither two checkouts nor a release and a danger run ever use each other's. A program has
 ## the tester's process id in its name and is removed when the tester ends, so two runs in one
-## checkout never execute each other's; the caches and the logs they share.
+## checkout never execute each other's; the caches and the logs they share. A temporary
+## directory or program that cannot be removed is named in one line before the report.
+## Ctrl-C ends the tester but not a test already running, and the run's temporary directories
+## and programs stay.
 ## A failing file is run once more; if it then passes it is reported FLAKY (a bug
 ## to chase, not noise). The failing run's log is kept as `<name>.fail.log` and its
 ## end is printed with either verdict. Prints "N of M passed, K FAILED, F flaky" and exits 1 on
 ## any failure, 2 when the arguments match no test (a run that tested nothing is a
-## failure). When no test was named and every file passed, the last line is
-## "All test files completed.", which scripts read.
+## failure). When every file passed, no test was named and none of --no-display, --no-timing
+## and --only-timing was given, the last line is "All test files completed.", which scripts read.
 
-import std/[algorithm, hashes, os, osproc, parseopt, strtabs, strutils, times]
+import std/[algorithm, hashes, os, osproc, parseopt, sequtils, strtabs, strutils, times]
 when defined(windows):
   import std/streams
 else:
@@ -114,6 +123,20 @@ proc wholeNumber(key, val: string): int =
     quit "tester: --" & key & " needs a whole number, not '" & val & "'", 2
   if result < 0:
     quit "tester: --" & key & " needs 0 or more, not " & val, 2
+
+proc cleanUp(dirs, programs: seq[string]) =
+  ## Removes what the run made. What cannot be removed (on Windows a file that a process still
+  ## holds open) is named and left behind: it must not cost the report.
+  for d in dirs:
+    try:
+      removeDir(d)
+    except OSError as e:
+      echo "LEFT   ", d, " (", e.msg.splitLines[0], ")"
+  for p in programs:
+    try:
+      removeFile(p)
+    except OSError as e:
+      echo "LEFT   ", p, " (", e.msg.splitLines[0], ")"
 
 proc execMode() =
   ## tester --exec <log> <exe> [args]: run exe, its output (stdout and stderr) to log, and exit
@@ -210,9 +233,6 @@ proc main() =
     if n == "tester" or (names.len > 0 and n notin names):
       continue
     let h = header(f)
-    if (defined(windows) and h.notWindows) or (noDisplay and h.display) or
-        (noTiming and h.alone) or (onlyTiming and not h.alone):
-      continue
     tests.add Test(
       name: n,
       file: f,
@@ -226,8 +246,27 @@ proc main() =
     cmp(a.name, b.name)
   )
   for n in names:
-    if not fileExists(dir / n & ".nim"):
+    if not tests.anyIt(it.name == n):
       quit "tester: no test named " & n, 2
+
+  proc leftOutBy(t: Test): string =
+    ## The option or mark that keeps `t` out of this run, "" when none does.
+    if defined(windows) and t.notWindows:
+      "Not on Windows"
+    elif noDisplay and t.display:
+      "--no-display"
+    elif noTiming and t.alone:
+      "--no-timing"
+    elif onlyTiming and not t.alone:
+      "--only-timing"
+    else:
+      ""
+
+  if names.len > 0:
+    for t in tests:
+      if t.leftOutBy.len > 0:
+        echo "SKIP   ", t.name, " (", t.leftOutBy, ")"
+  tests.keepItIf(it.leftOutBy.len == 0)
   if tests.len == 0:
     quit "tester: no tests to run (check the names and filters)", 2
   if checkArgs:
@@ -408,10 +447,7 @@ proc main() =
       else:
         still.add i
     failed = still
-  for d in tmpDirs:
-    removeDir(d)
-  for t in tests:
-    removeFile(t.binary)
+  cleanUp(tmpDirs, tests.mapIt(it.binary))
 
   proc why(o: Outcome): string =
     if o.hung:
@@ -465,7 +501,7 @@ proc main() =
     "s)"
   if failed.len > 0:
     quit 1
-  if names.len == 0:
+  if names.len == 0 and not (noDisplay or noTiming or onlyTiming):
     echo "All test files completed."
 
 main()

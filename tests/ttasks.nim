@@ -1,13 +1,14 @@
 ## Guard test for the test tasks of config.nims, run on a copy beside a copy of
 ## tests/tester.nim and throwaway test files: `nim test` passes names and options on, a value
 ## with a space too, exits 1 when a file fails and 2 for an unknown name, and does not link an
-## unchanged tester again; `nim testRelease` runs the named file as release and as danger,
+## unchanged tester again; the tester and its compiler cache lie in the checkout's bin/, under
+## names no other build uses; `nim testRelease` runs the named file as release and as danger,
 ## each from a program and a cache folder of its own, with the caller's --flags added to the
 ## task's. The tester itself is guarded by ttester.nim.
 ##
 ## Seen to fail: with one cache folder for all flags; with the --check-args question taken out
 ## of config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
-## replacing the first.
+## replacing the first; with the tester built as bin/tester; without --nimcache there.
 
 import std/[os, osproc, strutils, times]
 
@@ -47,14 +48,16 @@ doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
     # Through the task: the name, the option and a value with a space reach the tester.
     let (viaTask, viaTaskCode) = task("test tquoted --once " & pathFlag)
     doAssert viaTaskCode == 0 and "1 of 1 passed" in viaTask, viaTask
-    let linked = getLastModificationTime(fx / "bin" / "tester".addFileExt(ExeExt))
+    let linked = getLastModificationTime(fx / "bin" / "tester-task".addFileExt(ExeExt))
+    doAssert dirExists(fx / "bin" / "tester-task-cache"),
+      "the tester's compiler cache is not in the checkout"
     let (failing, failingCode) = task("test t124 --once")
     doAssert failingCode == 1 and "FAIL   t124 (exit 124," in failing,
       "exit " & $failingCode & ":\n" & failing
     let (unknown, unknownCode) = task("test nosuchtest")
     doAssert unknownCode == 2 and "tester: no test named nosuchtest" in unknown,
       "exit " & $unknownCode & ":\n" & unknown
-    doAssert getLastModificationTime(fx / "bin" / "tester".addFileExt(ExeExt)) == linked,
+    doAssert getLastModificationTime(fx / "bin" / "tester-task".addFileExt(ExeExt)) == linked,
       "`nim test` linked an unchanged tester again: another run may be using it"
     # Release and danger: the named file only, each time from a program of its own, and with
     # the caller's --flags beside the task's.

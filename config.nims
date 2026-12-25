@@ -19,10 +19,14 @@ proc namesAfter(task: string): string =
 proc runTests(args: string) =
   ## Builds and runs tests/tester.nim with `args`. Exits as the tester does: 1 when a file
   ## failed, 2 when the arguments are wrong.
-  let exe = "bin" / "tester".addFileExt(ExeExt)
+  # A program and a compiler cache of the tasks' own, in this checkout: neither a build of the
+  # tester by hand nor another checkout touches them.
+  let exe = "bin" / "tester-task".addFileExt(ExeExt)
+  let cache = "bin" / "tester-task-cache"
   # nimBetterRun: an unchanged tester is not linked again, which would pull the program out
   # from under another `nim test` that is running it.
-  selfExec "c -d:nimBetterRun --hints:off --warnings:off -o:" & exe & " tests/tester.nim"
+  selfExec "c -d:nimBetterRun --hints:off --warnings:off --nimcache:" & cache & " -o:" & exe &
+    " tests/tester.nim"
   try:
     exec exe & args
   except OSError:
