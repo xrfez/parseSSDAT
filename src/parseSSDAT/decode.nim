@@ -14,7 +14,7 @@
 ## Every proc here is safe to call from several threads on different files and
 ## objects (there is no global state).
 
-import std/[math, os, strutils]
+import std/[os, strutils]
 import ./[blocks, gga, types]
 
 # parseGga is part of decode's API: callers reach it through this module too.

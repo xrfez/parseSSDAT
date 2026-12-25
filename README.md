@@ -176,8 +176,10 @@ without Atlas (it checks out nothing it should not touch) with
 the lock. An existing working copy of parseSEG can be linked as `deps/parseSEG`.
 
 ```sh
-nim test            # every tests/t*.nim, one process each (debug)
+nim test            # every tests/t*.nim, one process each (debug); names narrow it
 nim testRelease     # the same in -d:release and -d:danger
+nim fmt             # format every Nim file with nph 0.7.0; tests/tformat.nim checks it
+nim asan            # the tests under AddressSanitizer (clang)
 nim bench           # decoder speed on synthetic files
 nim docs            # API docs into htmldocs/
 ```

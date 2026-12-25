@@ -48,6 +48,9 @@ task asan, "Run the tests under AddressSanitizer (clang; names narrow it)":
     "--debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer " &
     "--passL:-fsanitize=address")
 
+task fmt, "Format every Nim file with nph (only when no one is editing them)":
+  selfExec "r --hints:off --warnings:off tests/tformat.nim --write"
+
 task bench, "Files per second and MB/s of the decoder on synthetic files (release build)":
   ## `nim c -d:release -r bench/bench.nim <folder>` runs it over your own files.
   selfExec "c -d:release -r --hints:off --warnings:off bench/bench.nim"
