@@ -7,7 +7,9 @@
 ## channel types swapped, `segd` fails; with the `ext1.nanoseconds` override left
 ## out, `exactNanoseconds` fails; with `CardWidth` at 80, `cards` fails; with SEG-D
 ## given the SEG-Y positions, `segd` fails; with the ground force summing the same
-## channel twice, `codes` fails; with the serial in the device id, `segyHeaders` fails.
+## channel twice, `codes` fails; with the serial in the device id, `segyHeaders` fails;
+## with the SEG-D time of each shot after the first moved by minutes, or cut to whole
+## milliseconds, `severalShots` fails.
 
 import std/[atomics, math, os, options, strutils]
 import parseSEG
@@ -370,19 +372,29 @@ proc main*() =
     doAssert not fileExists(dir / "rec.sgd")
 
   block severalShots:
-    ## Several shots into one writer: one record each, SEG-Y and SEG-D.
+    ## Several shots into one writer: one record each, SEG-Y and SEG-D. Each shot keeps
+    ## its own trigger time, to the microsecond, one of them just short of a second.
+    let triggers = [
+      DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 5, second: 6,
+        nanosecond: 123_456_000),
+      DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 5, second: 7,
+        nanosecond: 999_999_000),
+      DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 6, second: 8,
+        nanosecond: 500_001_000)]
     var shots: seq[DatShot] = @[]
     for i in 0 ..< 3:
       shots.add parseDat(synthDat(SynthDat(samples: 100, fileNumber: 7001 + i,
-        sweepId: int64(i))))
+        sweepId: int64(i), trigger: triggers[i])))
     var w = openSeismicWriter(dir / "m.sgy", SegyOutputOptions())
     for sh in shots:
-      w.writeSegyTraces(sh)
+      w.writeSegyTraces(sh, extHeader = true) # the exact nanoseconds: a Rev 2 writer
     doAssert w.close().len == 0
     var f = openSeismic(dir / "m.sgy", keys = true)
     doAssert f.len == 12
     for i in 0 ..< 12:
-      doAssert f.traceKeys(i).record == float64(7001 + i div 4)
+      let k = f.traceKeys(i)
+      doAssert k.record == float64(7001 + i div 4)
+      doAssert abs(k.time - posixTime(shots[i div 4].trigger)) < 1e-6, $(i, k.time)
     f.close()
     var d = openSeismicWriter(dir / "m.sgd", SegdOutputOptions(sampleIntervalUs: 1000,
       numSamples: 100))
@@ -392,7 +404,9 @@ proc main*() =
     f = openSeismic(dir / "m.sgd", keys = true)
     doAssert f.len == 12
     for i in 0 ..< 12:
-      doAssert f.traceKeys(i).record == float64(7001 + i div 4)
+      let k = f.traceKeys(i)
+      doAssert k.record == float64(7001 + i div 4)
+      doAssert abs(k.time - posixTime(shots[i div 4].trigger)) < 1e-6, $(i, k.time)
     f.close()
 
   block folderForms:
