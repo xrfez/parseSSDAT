@@ -5,8 +5,10 @@
 ## verdict; the logs a report names stay until a later run starts; that run removes what a killed
 ## tester and testers that have ended left, and nothing of a process that lives or may not be
 ## asked about; a killed tester's programs and the compiler's build lists for them are removed by
-## the next run. Run as root (in most containers) this does not exercise "may not be asked
-## about": root may ask about any process. What one runner does alone is in ttester.nim.
+## the next run. On Linux a killed tester's processes that ended and that nobody collects, as in
+## a container whose process 1 is no init, count as ended. Run as root (in most containers) this
+## does not exercise "may not be asked about": root may ask about any process. What one runner
+## does alone is in ttester.nim.
 ##
 ## Seen to fail: with the checkout's path taken out of the cache folder's hash; without
 ## tests/tester.nims; with the process id taken out of the run folder's name; with old run folders
@@ -15,7 +17,9 @@
 ## with the folder of an earlier tester of the same process id kept; with the programs not
 ## removed, or their build lists, at the next start, or those of a living tester removed; with the
 ## programs that a killed tester leaves not waited for; with the tester that waits not ended after
-## a failed check; with the error of the last removal not caught, which hid the check that failed.
+## a failed check; with the error of the last removal not caught, which hid the check that failed;
+## with a process that has ended and that nobody collects taken for a living one (run under a
+## parent that adopts orphans and never waits for them).
 
 import std/[algorithm, os, osproc, sequtils, streams, strutils, times]
 when defined(windows):
@@ -115,6 +119,17 @@ proc isOver(pid: int): bool =
       discard closeHandle(h)
   else:
     result = posix.kill(pid.Pid, 0) != 0 and errno == ESRCH
+    when defined(linux):
+      # A process that has ended still answers `kill` until its parent collects it, and the
+      # parent that adopts an orphan may never do so.
+      if not result:
+        try:
+          let stat = readFile("/proc/" & $pid & "/stat")
+          # The state follows the name in parentheses, which may itself hold parentheses.
+          let fields = stat.substr(stat.rfind(')') + 1).splitWhitespace
+          result = fields.len > 0 and fields[0] in ["Z", "X"]
+        except IOError:
+          discard # the answer of `kill` stands
 
 proc waitUntilOver(pids: openArray[int], seconds: int) =
   ## Returns when each of `pids` has ended.
