@@ -18,8 +18,9 @@ var reused: DatShot ## one shot decodes every input, as a caller that keeps one 
 proc initialize(): cint {.cdecl, exportc: "LLVMFuzzerInitialize".} =
   {.emit: "N_CDECL(void, NimMain)(void); NimMain();".}
 
-proc testOneInput(data: ptr UncheckedArray[byte], len: int): cint {.
-    cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
+proc testOneInput(
+    data: ptr UncheckedArray[byte], len: int
+): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
   result = 0
   if len > 0:
     for allow in [false, true]:

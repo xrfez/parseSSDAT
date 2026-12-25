@@ -20,7 +20,7 @@ proc tmpDir(): string =
   result = getTempDir() / ("ssdat-tseg-" & $getCurrentProcessId())
   createDir(result)
 
-proc readBack(f: SeismicFile; n: int): seq[seq[float32]] =
+proc readBack(f: SeismicFile, n: int): seq[seq[float32]] =
   var log: DiagLog
   let x = f.readTraces(0 ..< n, log)
   doAssert log.len == 0
@@ -29,7 +29,7 @@ proc readBack(f: SeismicFile; n: int): seq[seq[float32]] =
     for j in 0 ..< x.shape[1]:
       result[i][j] = x[i, j]
 
-proc headerValue(f: SeismicFile; trace: int; header, field: string): string =
+proc headerValue(f: SeismicFile, trace: int, header, field: string): string =
   for r in f.traceHeaders(trace):
     if r.blockName == header and r.field == field:
       return $r.value
@@ -41,12 +41,16 @@ proc meanOf(v: seq[int32]): float64 =
     sum += float64(x)
   sum / float64(v.len)
 
-proc refusal(s: DatShot; words: openArray[string]; segd = false;
-    dat = DatWriteOptions()) =
+proc refusal(
+    s: DatShot, words: openArray[string], segd = false, dat = DatWriteOptions()
+) =
   ## Writing `s` raises `DatWriteError` whose message holds all `words`.
   let p = getTempDir() / ("ssdat-tseg-refused-" & $getCurrentProcessId())
   try:
-    if segd: s.writeSegd(p, dat) else: s.writeSegy(p, dat = dat)
+    if segd:
+      s.writeSegd(p, dat)
+    else:
+      s.writeSegy(p, dat = dat)
     doAssert false, "was written (wanted: " & $words & ")"
   except DatWriteError as e:
     for w in words:
@@ -55,9 +59,21 @@ proc refusal(s: DatShot; words: openArray[string]; segd = false;
 
 proc main*() =
   let dir = tmpDir()
-  defer: removeDir(dir)
-  let s = parseDat(synthDat(SynthDat(samples: 300, line: 11, station: 12, index: 3,
-    shotId: 5, sweepId: 6, vibrator: 12)))
+  defer:
+    removeDir(dir)
+  let s = parseDat(
+    synthDat(
+      SynthDat(
+        samples: 300,
+        line: 11,
+        station: 12,
+        index: 3,
+        shotId: 5,
+        sweepId: 6,
+        vibrator: 12,
+      )
+    )
+  )
   let t0 = posixTime(s.trigger)
   let lon = (45.0 + 30.25 / 60) * 3600
   let lat = (12.0 + 30.5 / 60) * 3600
@@ -72,8 +88,8 @@ proc main*() =
     doAssert $dcMass == "reaction-mass force" and $dcBaseplate == "baseplate force"
     let k = toTraceKeys(s, dcBaseplate)
     doAssert k.record == 7001 and k.channel == 3 and k.traceCode == 19 and
-      k.status == tsAuxiliary and k.intervalUs == 1000 and k.t0Ms == 0 and
-      k.time == t0 and k.srcLine == 11 and k.srcPoint == 12 and k.srcIndex == 3
+      k.status == tsAuxiliary and k.intervalUs == 1000 and k.t0Ms == 0 and k.time == t0 and
+      k.srcLine == 11 and k.srcPoint == 12 and k.srcIndex == 3
     doAssert k.srcX.isNaN and k.srcY.isNaN and k.srcZ.isNaN and k.rcvX.isNaN
     let g = toTraceKeys(s, dcMass, dpGga)
     doAssert abs(g.srcX - lon) < 1e-6 and abs(g.srcY - lat) < 1e-6 and g.srcZ == 100 and
@@ -81,8 +97,8 @@ proc main*() =
     let x = toTraceKeys(s, dcMass, dpFix)
     doAssert abs(x.srcX - lon) < 1e-6 and x.srcZ.isNaN
     # an info gives keys too
-    doAssert toTraceKeys(parseDatInfo(synthDat(SynthDat(samples: 10))),
-      dcMass).traceCode == 18
+    doAssert toTraceKeys(parseDatInfo(synthDat(SynthDat(samples: 10))), dcMass).traceCode ==
+      18
     # nothing given: NaN, not 0
     let blank = parseDat(synthDat(SynthDat(samples: 10)))
     doAssert toTraceKeys(blank, dcReference).srcLine.isNaN and
@@ -111,11 +127,13 @@ proc main*() =
     doAssert back[3] == gf
     doAssert gf[7] == float32(s.data[dcMass][7] + s.data[dcBaseplate][7])
     let text = f.textHeader
-    for w in ["vibrator controller .dat signature file", "controller serial 4321",
-        "file 7001", "vibrator ID 12", "sweep id 6", "shot id 5",
-        "source line 11 station 12 index 3", "reference", "reaction-mass force",
-        "baseplate force", "raw counts", "controller ground force (estimated)",
-        "sum of traces 2 and 3", "(assumed)", "parseSSDAT"]:
+    for w in [
+      "vibrator controller .dat signature file", "controller serial 4321", "file 7001",
+      "vibrator ID 12", "sweep id 6", "shot id 5", "source line 11 station 12 index 3",
+      "reference", "reaction-mass force", "baseplate force", "raw counts",
+      "controller ground force (estimated)", "sum of traces 2 and 3", "(assumed)",
+      "parseSSDAT",
+    ]:
       doAssert w in text, w
     doAssert "real" notin text and "true" notin text and "measured" notin text
     f.close()
@@ -161,7 +179,8 @@ proc main*() =
     noqc.writeSegy(dir / "e2.sgy")
     f = openSeismic(dir / "e2.sgy", keys = true)
     doAssert f.headerValue(0, "trace", "deviceTraceId") == "0"
-    doAssert "vibrator ID" notin f.textHeader and "controller serial 4321" in f.textHeader
+    doAssert "vibrator ID" notin f.textHeader and
+      "controller serial 4321" in f.textHeader
     f.close()
     # the caller's own text header wins
     s.writeSegy(dir / "f.sgy", SegyOutputOptions(text: @["my own card"]))
@@ -173,8 +192,22 @@ proc main*() =
     ## The trigger time's nanoseconds reach the file as they are: a float64 of
     ## seconds cannot hold them.
     for ns in [789_000_000, 123_456_789, 999_999_999, 1, 0]:
-      let sh = parseDat(synthDat(SynthDat(samples: 40, trigger: DatTime(year: 2001, month: 2,
-        day: 3, hour: 4, minute: 5, second: 6, nanosecond: ns))))
+      let sh = parseDat(
+        synthDat(
+          SynthDat(
+            samples: 40,
+            trigger: DatTime(
+              year: 2001,
+              month: 2,
+              day: 3,
+              hour: 4,
+              minute: 5,
+              second: 6,
+              nanosecond: ns,
+            ),
+          )
+        )
+      )
       let p = dir / "ns.sgy"
       sh.writeSegy(p)
       var f = openSeismic(p, keys = true)
@@ -183,8 +216,9 @@ proc main*() =
         doAssert f.headerValue(i, "trace", "second") == "6", $ns
       f.close()
     # Rev 1 has no extension header: the file is written, to the second and a fraction
-    s.writeSegy(dir / "r1.sgy", SegyOutputOptions(revision: SegyRevision(major: 1,
-      minor: 0)))
+    s.writeSegy(
+      dir / "r1.sgy", SegyOutputOptions(revision: SegyRevision(major: 1, minor: 0))
+    )
     var f = openSeismic(dir / "r1.sgy", keys = true)
     doAssert f.len == 4 and abs(f.traceKeys(0).time - t0) < 1.0
     f.close()
@@ -197,11 +231,14 @@ proc main*() =
     for c in made:
       doAssert c.len <= 76, c
     let joined = made.join("\n")
-    for w in ["scale reference 123456.789", "scale reaction-mass force 2.5",
-        "scale baseplate force 0.25", "mean removed"]:
+    for w in [
+      "scale reference 123456.789", "scale reaction-mass force 2.5",
+      "scale baseplate force 0.25", "mean removed",
+    ]:
       doAssert w in joined, w
     var wide = s
-    wide.incompleteWhy = "the file holds 50 of the 226 blocks its header announces: the " &
+    wide.incompleteWhy =
+      "the file holds 50 of the 226 blocks its header announces: the " &
       "recording stopped or the copy was cut short"
     wide.complete = false
     let cuts = textCards(wide, DatWriteOptions())
@@ -234,8 +271,9 @@ proc main*() =
     # the ground force is the sum of the two force traces as written
     for j in 0 ..< s.len:
       let m = o.scale[dcMass] * (float64(s.data[dcMass][j]) - meanOf(s.data[dcMass]))
-      let b = o.scale[dcBaseplate] * (float64(s.data[dcBaseplate][j]) -
-        meanOf(s.data[dcBaseplate]))
+      let b =
+        o.scale[dcBaseplate] *
+        (float64(s.data[dcBaseplate][j]) - meanOf(s.data[dcBaseplate]))
       doAssert back[3][j] == float32(m + b), $j
     doAssert "mean removed" in f.textHeader
     f.close()
@@ -263,8 +301,13 @@ proc main*() =
 
   block externalConverter:
     ## The external converter's four traces from typed numbers (made up here).
-    let cv = DatConverterUnit(reactionMassWeight: 1111.0, baseplateWeight: 2222.0,
-      holdDownWeight: 12345.0, k: 0.375, s0: 0.0625)
+    let cv = DatConverterUnit(
+      reactionMassWeight: 1111.0,
+      baseplateWeight: 2222.0,
+      holdDownWeight: 12345.0,
+      k: 0.375,
+      s0: 0.0625,
+    )
     let o = DatWriteOptions(externalConverter: some(cv), groundForce: false)
     s.writeSegy(dir / "cv.sgy", dat = o)
     var f = openSeismic(dir / "cv.sgy", keys = true)
@@ -290,16 +333,35 @@ proc main*() =
     doAssert "hold-down weight 12345.0 lb" in text
     f.close()
     # all five numbers are needed
-    for bad in [DatConverterUnit(), DatConverterUnit(reactionMassWeight: 1, baseplateWeight: 1,
-        holdDownWeight: 1, k: 1), DatConverterUnit(reactionMassWeight: 1,
-        baseplateWeight: -1, holdDownWeight: 1, k: 1, s0: 1)]:
+    for bad in [
+      DatConverterUnit(),
+      DatConverterUnit(
+        reactionMassWeight: 1, baseplateWeight: 1, holdDownWeight: 1, k: 1
+      ),
+      DatConverterUnit(
+        reactionMassWeight: 1, baseplateWeight: -1, holdDownWeight: 1, k: 1, s0: 1
+      ),
+    ]:
       doAssertRaises(DatWriteError):
-        s.writeSegy(dir / "bad.sgy", dat = DatWriteOptions(externalConverter: some(bad)))
-    refusal(s, ["file number 7001", "reaction-mass weight", "not above 0"],
-      dat = DatWriteOptions(externalConverter: some(DatConverterUnit())))
-    refusal(s, ["baseplate weight is -1.0"], dat = DatWriteOptions(
-      externalConverter: some(DatConverterUnit(reactionMassWeight: 1, baseplateWeight: -1,
-      holdDownWeight: 1, k: 1, s0: 1))))
+        s.writeSegy(
+          dir / "bad.sgy", dat = DatWriteOptions(externalConverter: some(bad))
+        )
+    refusal(
+      s,
+      ["file number 7001", "reaction-mass weight", "not above 0"],
+      dat = DatWriteOptions(externalConverter: some(DatConverterUnit())),
+    )
+    refusal(
+      s,
+      ["baseplate weight is -1.0"],
+      dat = DatWriteOptions(
+        externalConverter: some(
+          DatConverterUnit(
+            reactionMassWeight: 1, baseplateWeight: -1, holdDownWeight: 1, k: 1, s0: 1
+          )
+        )
+      ),
+    )
 
   block segd:
     let p = dir / "j.sgd"
@@ -328,21 +390,30 @@ proc main*() =
     doAssert f.traceKeys(0).srcX.isNaN
     f.close()
     # no ground force: three channel sets; the pilot as the reference type
-    s.writeSegd(dir / "k.sgd", DatWriteOptions(groundForce: false,
-      segdReference: sctSourceRefPilot))
+    s.writeSegd(
+      dir / "k.sgd",
+      DatWriteOptions(groundForce: false, segdReference: sctSourceRefPilot),
+    )
     f = openSeismic(dir / "k.sgd")
     var t2: seq[int]
-    for cs in f.channelSets: t2.add cs.channelType
+    for cs in f.channelSets:
+      t2.add cs.channelType
     doAssert t2 == @[0x98, 0x99, 0x95], $t2
     f.close()
-    refusal(s, ["SEG-D reference channel type is 0x70", "not 0x96 or 0x98"], true,
-      DatWriteOptions(segdReference: sctOther))
+    refusal(
+      s,
+      ["SEG-D reference channel type is 0x70", "not 0x96 or 0x98"],
+      true,
+      DatWriteOptions(segdReference: sctOther),
+    )
 
   block writerRefusals:
     ## Plain words that name the value, as `DatWriteError`.
     var odd = s
     odd.sampleIntervalUs = 1000.5
-    refusal(odd, ["file number 7001", "1000.5 us", "whole number of microseconds"], true)
+    refusal(
+      odd, ["file number 7001", "1000.5 us", "whole number of microseconds"], true
+    )
     odd.writeSegy(dir / "odd.sgy") # SEG-Y takes a fractional interval
     var idx = s
     idx.sourceIndex = 300
@@ -375,16 +446,43 @@ proc main*() =
     ## Several shots into one writer: one record each, SEG-Y and SEG-D. Each shot keeps
     ## its own trigger time, to the microsecond, one of them just short of a second.
     let triggers = [
-      DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 5, second: 6,
-        nanosecond: 123_456_000),
-      DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 5, second: 7,
-        nanosecond: 999_999_000),
-      DatTime(year: 2001, month: 2, day: 3, hour: 4, minute: 6, second: 8,
-        nanosecond: 500_001_000)]
+      DatTime(
+        year: 2001,
+        month: 2,
+        day: 3,
+        hour: 4,
+        minute: 5,
+        second: 6,
+        nanosecond: 123_456_000,
+      ),
+      DatTime(
+        year: 2001,
+        month: 2,
+        day: 3,
+        hour: 4,
+        minute: 5,
+        second: 7,
+        nanosecond: 999_999_000,
+      ),
+      DatTime(
+        year: 2001,
+        month: 2,
+        day: 3,
+        hour: 4,
+        minute: 6,
+        second: 8,
+        nanosecond: 500_001_000,
+      ),
+    ]
     var shots: seq[DatShot] = @[]
     for i in 0 ..< 3:
-      shots.add parseDat(synthDat(SynthDat(samples: 100, fileNumber: 7001 + i,
-        sweepId: int64(i), trigger: triggers[i])))
+      shots.add parseDat(
+        synthDat(
+          SynthDat(
+            samples: 100, fileNumber: 7001 + i, sweepId: int64(i), trigger: triggers[i]
+          )
+        )
+      )
     var w = openSeismicWriter(dir / "m.sgy", SegyOutputOptions())
     for sh in shots:
       w.writeSegyTraces(sh)
@@ -396,8 +494,9 @@ proc main*() =
       doAssert k.record == float64(7001 + i div 4)
       doAssert abs(k.time - posixTime(shots[i div 4].trigger)) < 1e-6, $(i, k.time)
     f.close()
-    var d = openSeismicWriter(dir / "m.sgd", SegdOutputOptions(sampleIntervalUs: 1000,
-      numSamples: 100))
+    var d = openSeismicWriter(
+      dir / "m.sgd", SegdOutputOptions(sampleIntervalUs: 1000, numSamples: 100)
+    )
     for sh in shots:
       d.writeSegdTraces(sh)
     doAssert d.close().len == 0
@@ -506,7 +605,12 @@ proc main*() =
       createDir(ro)
       setFilePermissions(ro, {fpUserRead, fpUserExec})
       try:
-        if not (try: (writeFile(ro / "probe", "x"); false) except IOError: true):
+        if not (
+          try:
+            (writeFile(ro / "probe", "x"); false)
+          except IOError:
+            true
+        ):
           removeFile(ro / "probe") # the permission does not bind this user
         else:
           doAssertRaises(IOError):
@@ -524,6 +628,7 @@ proc main*() =
       shot: ptr DatShot
       folder: cstring
       won, lost, other: Atomic[int]
+
     let raceDir = dir / "race"
     var race = Race(folder: cstring(raceDir))
     var shot = s
@@ -537,6 +642,7 @@ proc main*() =
           discard r.lost.fetchAdd(1)
         except CatchableError:
           discard r.other.fetchAdd(1)
+
     for round in 0 ..< 5:
       removeDir(dir / "race")
       race.won.store(0)
@@ -555,8 +661,9 @@ proc main*() =
   block writerRevisions:
     ## `writeSegyTraces` with its default suits a Rev 1 writer; the exact nanoseconds
     ## are for a Rev 2 writer, which `extHeader = true` asks for.
-    var w = openSeismicWriter(dir / "rev1.sgy", SegyOutputOptions(revision: SegyRevision(
-      major: 1, minor: 0)))
+    var w = openSeismicWriter(
+      dir / "rev1.sgy", SegyOutputOptions(revision: SegyRevision(major: 1, minor: 0))
+    )
     w.writeSegyTraces(s)
     doAssert w.close().len == 0
     var f = openSeismic(dir / "rev1.sgy")
@@ -568,9 +675,12 @@ proc main*() =
     f = openSeismic(dir / "rev2.sgy", keys = true)
     doAssert f.headerValue(0, "ext1", "nanoseconds") == "789000000"
     f.close()
-    var w3 = openSeismicWriter(dir / "rev1b.sgy", SegyOutputOptions(revision: SegyRevision(
-      major: 1, minor: 0)))
-    doAssertRaises(DatWriteError): # asking for the extension a Rev 1 file has not got
+    var w3 = openSeismicWriter(
+      dir / "rev1b.sgy", SegyOutputOptions(revision: SegyRevision(major: 1, minor: 0))
+    )
+    doAssertRaises( # asking for the extension a Rev 1 file has not got
+      DatWriteError
+    ):
       w3.writeSegyTraces(s, extHeader = true)
 
   block longWords:
@@ -579,16 +689,23 @@ proc main*() =
     var odd = s
     odd.complete = false
     odd.incompleteWhy = "x".repeat(300)
-    odd.trigger = DatTime(year: 1_000_000_000, month: 1_000_000_000, day: 1_000_000_000,
-      hour: 1_000_000_000, minute: 1_000_000_000, second: 1_000_000_000,
-      nanosecond: 999_999_999)
+    odd.trigger = DatTime(
+      year: 1_000_000_000,
+      month: 1_000_000_000,
+      day: 1_000_000_000,
+      hour: 1_000_000_000,
+      minute: 1_000_000_000,
+      second: 1_000_000_000,
+      nanosecond: 999_999_999,
+    )
     for c in textCards(odd, DatWriteOptions()):
       doAssert c.len <= 76, c
     doAssert textCards(odd, DatWriteOptions()).len <= 38
     let big = textCards(odd, DatWriteOptions(vendorLayout: false))
     var xs = 0
     for c in big:
-      if c.strip.len > 0 and c.strip.allCharsInSet({'x'}): xs += c.strip.len
+      if c.strip.len > 0 and c.strip.allCharsInSet({'x'}):
+        xs += c.strip.len
     doAssert big.len > 4 and xs == 300, $xs
     # in the file (the layout off: the trigger would not fit the block)
     odd.writeSegy(dir / "long.sgy", dat = DatWriteOptions(vendorLayout: false))

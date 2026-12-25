@@ -18,7 +18,9 @@ import std/[os, osproc, sequtils, strutils, times]
 proc checkAsanFlags(checkout: string, task: proc(args, dir: string): (string, int)) =
   ## `nim asan` in a checkout whose tester only prints its arguments, so that no clang is needed.
   createDir(checkout / "tests")
-  copyFile(currentSourcePath().parentDir.parentDir / "config.nims", checkout / "config.nims")
+  copyFile(
+    currentSourcePath().parentDir.parentDir / "config.nims", checkout / "config.nims"
+  )
   writeFile(
     checkout / "tests" / "tester.nim",
     "import std/os\nfor arg in commandLineParams(): echo \"argument \", arg\n",
@@ -62,8 +64,9 @@ doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
   let pathFlag = quoteShell("--flags:--path:\"" & spaced & "\"")
   proc task(args: string, dir = fx): (string, int) =
     # Only the copied config.nims counts, wherever the temporary directory lies.
-    execCmdEx(quoteShell(getCurrentCompilerExe()) & " --skipParentCfg " & args,
-      workingDir = dir)
+    execCmdEx(
+      quoteShell(getCurrentCompilerExe()) & " --skipParentCfg " & args, workingDir = dir
+    )
 
   try:
     # Through the task: the name, the option and a value with a space reach the tester.
@@ -80,8 +83,8 @@ doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
     let (unknown, unknownCode) = task("test nosuchtest")
     doAssert unknownCode == 2 and "tester: no test named nosuchtest" in unknown,
       "exit " & $unknownCode & ":\n" & unknown
-    doAssert getLastModificationTime(fx / "bin" / "tester-task".addFileExt(ExeExt)) == linked,
-      "`nim test` linked an unchanged tester again: another run may be using it"
+    doAssert getLastModificationTime(fx / "bin" / "tester-task".addFileExt(ExeExt)) ==
+      linked, "`nim test` linked an unchanged tester again: another run may be using it"
     # Release and danger: the named file only, each time from a program of its own, and with
     # the caller's --flags beside the task's.
     writeFile(
@@ -107,7 +110,8 @@ doAssert defined(extra)
       "release and danger share a program: " & $modes
     # The run folders differ anyway, by the tester's process id: the folders around them must too.
     let caches = modes.mapIt(it.split(' ', 1)[1].parentDir.parentDir)
-    doAssert caches[0] != caches[1], "release and danger share a cache folder: " & $modes
+    doAssert caches[0] != caches[1],
+      "release and danger share a cache folder: " & $modes
     let flags = readFile(state / "flags").strip.splitLines
     doAssert flags == ["-d:extra -d:release", "-d:extra -d:danger"],
       "the task's flags do not come last: " & $flags

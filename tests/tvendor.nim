@@ -19,8 +19,9 @@ const MapDir = currentSourcePath().parentDir.parentDir / "vendormaps"
 
 proc registry(): VendorRegistry =
   var log: DiagLog
-  result.loadVendorMaps([MapDir / "parseSSDAT-segy-1.nif", MapDir / "parseSSDAT-segd-1.nif"],
-    log)
+  result.loadVendorMaps(
+    [MapDir / "parseSSDAT-segy-1.nif", MapDir / "parseSSDAT-segd-1.nif"], log
+  )
   doAssert log.len == 0, $log
 
 proc byName(b: VendorBlock): Table[string, VendorValue] =
@@ -34,7 +35,7 @@ proc stanzaBlocks(f: SeismicFile): seq[seq[byte]] =
     if st.isBinary and not st.isUserData:
       result.add ext.data[st.dataStart ..< st.dataStart + st.byteCount]
 
-proc blocksOf(f: SeismicFile; reg: VendorRegistry): seq[VendorBlock] =
+proc blocksOf(f: SeismicFile, reg: VendorRegistry): seq[VendorBlock] =
   var log: DiagLog
   if f.kind == skSegy:
     result = reg.decodeVendorAreas(f.index.segy, log)
@@ -53,19 +54,29 @@ proc rawBlocks(f: SeismicFile): seq[seq[byte]] =
 proc near(a, b: float64): bool =
   abs(a - b) <= 1e-9 * max(1.0, abs(b))
 
-proc checkFields(v: Table[string, VendorValue]; s: DatShot; opts: DatWriteOptions;
-    positions: DatPositions) =
+proc checkFields(
+    v: Table[string, VendorValue],
+    s: DatShot,
+    opts: DatWriteOptions,
+    positions: DatPositions,
+) =
   ## Every field of the shot block against the shot, by name.
-  proc int0(name: string; want: SomeInteger) =
+  proc int0(name: string, want: SomeInteger) =
     ## A field with a sentinel 0: absent when the value is 0.
-    if want == 0: doAssert name notin v, name
-    else: doAssert name in v and v[name].intVal == int64(want), name & " " & $want
-  proc intF(name: string; want: SomeInteger) =
-    doAssert name in v and v[name].intVal == int64(want), name & " " & $want & " " &
-      (if name in v: $v[name].intVal else: "missing")
-  proc floatF(name: string; want: float64) =
-    doAssert name in v and near(v[name].floatVal, want), name & " " & $want & " " &
-      (if name in v: $v[name].floatVal else: "missing")
+    if want == 0:
+      doAssert name notin v, name
+    else:
+      doAssert name in v and v[name].intVal == int64(want), name & " " & $want
+
+  proc intF(name: string, want: SomeInteger) =
+    doAssert name in v and v[name].intVal == int64(want),
+      name & " " & $want & " " & (if name in v: $v[name].intVal else: "missing")
+
+  proc floatF(name: string, want: float64) =
+    doAssert name in v and near(v[name].floatVal, want),
+      name & " " & $want & " " & (if name in v: $v[name].floatVal
+      else: "missing")
+
   doAssert v["magic"].text == "SSDATSHT"
   # the header record's GNSS text, up to the NUL that ends it
   doAssert v["gnssText"].text.split('\0')[0] == s.headerText
@@ -122,7 +133,9 @@ proc checkFields(v: Table[string, VendorValue]; s: DatShot; opts: DatWriteOption
   doAssert v["groundForcePolarity"].label.startsWith("as recorded")
   intF "positions", ord(positions)
   # the words fit 76 bytes or are cut there
-  doAssert v["incompleteWhy"].text == s.incompleteWhy[0 ..< min(76, s.incompleteWhy.len)]
+  doAssert v["incompleteWhy"].text == s.incompleteWhy[
+    0 ..< min(76, s.incompleteWhy.len)
+  ]
   # the QC record
   let q = s.qc
   if q.valid:
@@ -143,13 +156,17 @@ proc checkFields(v: Table[string, VendorValue]; s: DatShot; opts: DatWriteOption
       intF "qcStatus" & $(i + 1), q.statusFlags[i]
     var flags: seq[string] = @[]
     for l in DatLimit:
-      if l in q.limits: flags.add $l
-    doAssert v["qcLimits"].intVal == q.statusFlags[3].int and v["qcLimits"].flags == flags,
-      $v["qcLimits"].flags & " " & $flags
+      if l in q.limits:
+        flags.add $l
+    doAssert v["qcLimits"].intVal == q.statusFlags[3].int and
+      v["qcLimits"].flags == flags, $v["qcLimits"].flags & " " & $flags
     intF "qcCorrelationMagnitude", q.correlationMagnitude
     for i in 0 ..< 128:
-      let want = if q.correlation.len == 128: int64(q.correlation[i]) else: int64(
-        cast[int8](q.raw[38 + i]))
+      let want =
+        if q.correlation.len == 128:
+          int64(q.correlation[i])
+        else:
+          int64(cast[int8](q.raw[38 + i]))
       intF "corr[" & $i & "]", want
     intF "qcYear2", q.trigger.year - 2000
     intF "qcMonth", q.trigger.month
@@ -164,8 +181,9 @@ proc checkFields(v: Table[string, VendorValue]; s: DatShot; opts: DatWriteOption
     floatF "qcHdop", q.hdop
     floatF "qcVdop", q.vdop
     intF "qcCorrectionAge", q.correctionAgeS
-    intF "qcSignatureFileCounter", int64(q.raw[197]) shl 24 or int64(q.raw[198]) shl 16 or
-      int64(q.raw[199]) shl 8 or int64(q.raw[200])
+    intF "qcSignatureFileCounter",
+      int64(q.raw[197]) shl 24 or int64(q.raw[198]) shl 16 or int64(q.raw[199]) shl 8 or
+        int64(q.raw[200])
     intF "qcFlashFree", q.raw[201]
     intF "qcStiffnessMax", q.stiffness.max
     intF "qcStiffnessMin", q.stiffness.min
@@ -178,16 +196,20 @@ proc checkFields(v: Table[string, VendorValue]; s: DatShot; opts: DatWriteOption
     intF "qcSourceLine", q.sourceLine
     intF "qcSourceStation", q.sourceStation
 
-proc checkRaw(b: seq[byte]; s: DatShot) =
+proc checkRaw(b: seq[byte], s: DatShot) =
   ## The raw parts of the block: the QC record and the three records, byte for byte.
-  doAssert b.len == 2048 and b[0 ..< 8] == @[byte 0x53, 0x53, 0x44, 0x41, 0x54, 0x53,
-    0x48, 0x54]
-  if s.qc.valid: doAssert b[256 ..< 496] == s.qc.raw
-  else: doAssert b[256 ..< 496] == newSeq[byte](240)
+  doAssert b.len == 2048 and
+    b[0 ..< 8] == @[byte 0x53, 0x53, 0x44, 0x41, 0x54, 0x53, 0x48, 0x54]
+  if s.qc.valid:
+    doAssert b[256 ..< 496] == s.qc.raw
+  else:
+    doAssert b[256 ..< 496] == newSeq[byte](240)
   doAssert b[512 ..< 1024] == s.records[0].bytes # header: start, GNSS text, end
   doAssert b[1024 ..< 1536] == s.records[1].bytes
-  if s.records.len > 2: doAssert b[1536 ..< 2048] == s.records[2].bytes
-  else: doAssert b[1536 ..< 2048] == newSeq[byte](512)
+  if s.records.len > 2:
+    doAssert b[1536 ..< 2048] == s.records[2].bytes
+  else:
+    doAssert b[1536 ..< 2048] == newSeq[byte](512)
   var unused = @[47, 115]
   for i in 137 .. 143:
     unused.add i
@@ -196,7 +218,7 @@ proc checkRaw(b: seq[byte]; s: DatShot) =
   for i in unused:
     doAssert b[i] == 0, "unused byte " & $i
 
-proc readBack(f: SeismicFile; n: int): seq[seq[float32]] =
+proc readBack(f: SeismicFile, n: int): seq[seq[float32]] =
   var log: DiagLog
   let x = f.readTraces(0 ..< n, log)
   for i in 0 ..< n:
@@ -207,11 +229,29 @@ proc readBack(f: SeismicFile; n: int): seq[seq[float32]] =
 proc main*() =
   let dir = getTempDir() / ("ssdat-tvendor-" & $getCurrentProcessId())
   createDir(dir)
-  defer: removeDir(dir)
+  defer:
+    removeDir(dir)
   let reg = registry()
-  let synth = SynthDat(samples: 300, line: 11, station: 12, index: 3, shotId: 5, sweepId: 6,
-    counter: 77, vibrator: 21, crew: 4, sweepNumber: 2,
-    corr: (var c = newSeq[int8](128); (for i in 0 ..< 128: c[i] = int8(i - 64)); c))
+  let synth = SynthDat(
+    samples: 300,
+    line: 11,
+    station: 12,
+    index: 3,
+    shotId: 5,
+    sweepId: 6,
+    counter: 77,
+    vibrator: 21,
+    crew: 4,
+    sweepNumber: 2,
+    corr: (
+      var c = newSeq[int8](128)
+      (;
+        for i in 0 ..< 128:
+          c[i] = int8(i - 64)
+      )
+      c
+    ),
+  )
   let s = parseDat(synthDat(synth))
 
   block mapsAgree:
@@ -221,8 +261,10 @@ proc main*() =
       let text = readFile(MapDir / name)
       var inTarget = false
       for line in text.splitLines:
-        if line.strip.startsWith("(target"): inTarget = true
-        elif inTarget: lines[i].add line
+        if line.strip.startsWith("(target"):
+          inTarget = true
+        elif inTarget:
+          lines[i].add line
       let m = loadVendorMap(text, name)
       doAssert checkVendorMap(m).len == 0, $checkVendorMap(m)
       doAssert m.name == name.changeFileExt("")
@@ -239,12 +281,22 @@ proc main*() =
         if "(field" in line and at >= 0:
           let start = parseInt(line[at + 4 ..< line.find(')', at)])
           var width = 0
-          for (enc, w) in [("u8", 1), ("i8", 1), ("u16", 2), ("i16", 2), ("u32", 4),
-              ("f32", 4), ("f64", 8)]:
-            if ("(enc " & enc & ")") in line: width = w
+          for (enc, w) in [
+            ("u8", 1),
+            ("i8", 1),
+            ("u16", 2),
+            ("i16", 2),
+            ("u32", 4),
+            ("f32", 4),
+            ("f64", 8),
+          ]:
+            if ("(enc " & enc & ")") in line:
+              width = w
           let lenAt = line.find("(len ")
-          if lenAt >= 0: width = parseInt(line[lenAt + 5 ..< line.find(')', lenAt)])
-          if "(repeat" notin line: widest = max(widest, start - 1 + width)
+          if lenAt >= 0:
+            width = parseInt(line[lenAt + 5 ..< line.find(')', lenAt)])
+          if "(repeat" notin line:
+            widest = max(widest, start - 1 + width)
       doAssert widest <= 2048 and widest > 1500, $widest
     doAssert lines[0] == lines[1] and lines[0].len > 90
     doAssert "(kind stanza)" in readFile(MapDir / "parseSSDAT-segy-1.nif")
@@ -261,13 +313,20 @@ proc main*() =
   block segy:
     for (major, minor) in [(2, 1), (2, 0), (1, 0)]:
       let p = dir / "a.sgy"
-      let opts = DatWriteOptions(lbfPerCount: 0.125, scale: [1.0, 0.5, 2.0], removeMean: true,
-        positions: dpFix)
-      s.writeSegy(p, SegyOutputOptions(revision: SegyRevision(major: uint8(major),
-        minor: uint8(minor))), opts)
+      let opts = DatWriteOptions(
+        lbfPerCount: 0.125, scale: [1.0, 0.5, 2.0], removeMean: true, positions: dpFix
+      )
+      s.writeSegy(
+        p,
+        SegyOutputOptions(
+          revision: SegyRevision(major: uint8(major), minor: uint8(minor))
+        ),
+        opts,
+      )
       var f = openSeismic(p, keys = true)
       doAssert not f.log.isFatal, $f.log
-      doAssert ShotCardText in f.textHeader and "C37 PARSESSDAT SHOT STANZAS" in
+      doAssert ShotCardText in f.textHeader and
+        "C37 PARSESSDAT SHOT STANZAS" in
         f.textHeader.replace("C 37", "C37").replace("C37 ", "C37 "), f.textHeader
       let blocks = f.blocksOf(reg)
       doAssert blocks.len == 1 and blocks[0].name == "parseSSDATShot" and
@@ -281,17 +340,20 @@ proc main*() =
       doAssert f.len == 4 and f.traceKeys(0).record == float64(s.fileNumber)
       f.close()
     # the first stanza is found whichever way the file is opened (bytes in memory too)
-    var w = openSeismicWriterBytes(SegyOutputOptions(text: textCards(s, DatWriteOptions())))
+    var w =
+      openSeismicWriterBytes(SegyOutputOptions(text: textCards(s, DatWriteOptions())))
     w.addShotBlock(s)
     w.writeSegyTraces(s)
     let bytes = w.finishBytes()
     let m = openSeismicBytes(bytes, "m.sgy", keys = true)
-    doAssert m.blocksOf(reg).len == 1 and m.rawBlocks[0] == shotBlock(s, DatWriteOptions())
+    doAssert m.blocksOf(reg).len == 1 and
+      m.rawBlocks[0] == shotBlock(s, DatWriteOptions())
 
   block littleEndianSegy:
     ## The block is big-endian whatever the file's byte order: a little-endian SEG-Y
     ## decodes through the map exactly as the big-endian one.
-    let opts = DatWriteOptions(lbfPerCount: 0.125, scale: [1.0, 0.5, 2.0], positions: dpFix)
+    let opts =
+      DatWriteOptions(lbfPerCount: 0.125, scale: [1.0, 0.5, 2.0], positions: dpFix)
     var decoded: array[2, Table[string, VendorValue]]
     for i, order in [boBig, boLittle]:
       let p = dir / "o.sgy"
@@ -315,7 +377,8 @@ proc main*() =
       let opts = DatWriteOptions(positions: positions, removeMean: mean)
       let b = shotBlock(s, opts)
       doAssert b[179] == byte(ord(positions))
-    let noQc = parseDat(synthDat(SynthDat(samples: 100, noQc: true, text: "no gga here")))
+    let noQc =
+      parseDat(synthDat(SynthDat(samples: 100, noQc: true, text: "no gga here")))
     s.writeSegy(dir / "q.sgy")
     noQc.writeSegy(dir / "n.sgy")
     var f = openSeismic(dir / "n.sgy", keys = true)
@@ -329,7 +392,8 @@ proc main*() =
 
   block segd:
     let p = dir / "a.sgd"
-    let opts = DatWriteOptions(lbfPerCount: 0.125, scale: [1.0, 0.5, 2.0], positions: dpGga)
+    let opts =
+      DatWriteOptions(lbfPerCount: 0.125, scale: [1.0, 0.5, 2.0], positions: dpGga)
     s.writeSegd(p, opts)
     var f = openSeismic(p, keys = true)
     doAssert f.kind == skSegd and f.len == 4 and not f.log.isFatal, $f.log
@@ -345,11 +409,15 @@ proc main*() =
     f.close()
 
   block incomplete:
-    let part = parseDat(synthDat(SynthDat(samples: 200, truncateAfter: 4)),
-      allowIncomplete = true)
+    let part = parseDat(
+      synthDat(SynthDat(samples: 200, truncateAfter: 4)), allowIncomplete = true
+    )
     for segd in [false, true]:
       let p = dir / (if segd: "i.sgd" else: "i.sgy")
-      if segd: part.writeSegd(p) else: part.writeSegy(p)
+      if segd:
+        part.writeSegd(p)
+      else:
+        part.writeSegy(p)
       var f = openSeismic(p, keys = true)
       let bl = f.blocksOf(reg)
       doAssert bl.len == 1
@@ -358,7 +426,8 @@ proc main*() =
       doAssert part.incompleteWhy.len > 76 and v["incompleteWhy"].text.len == 76 and
         part.incompleteWhy.startsWith(v["incompleteWhy"].text) and
         "4 of the 7 blocks" in v["incompleteWhy"].text
-      doAssert "sourceLine" notin v and "shotId" notin v and v["trailerCounter"].intVal == 0
+      doAssert "sourceLine" notin v and "shotId" notin v and
+        v["trailerCounter"].intVal == 0
       checkFields(v, part, DatWriteOptions(), if segd: dpNone else: dpGga)
       checkRaw(f.rawBlocks[0], part)
       doAssert f.rawBlocks[0][1536 ..< 2048] == newSeq[byte](512) # no trailer
@@ -368,11 +437,21 @@ proc main*() =
     ## One block per shot, each with the record number of its traces.
     var shots: seq[DatShot] = @[]
     for i in 0 ..< 3:
-      shots.add parseDat(synthDat(SynthDat(samples: 100, fileNumber: 7001 + i,
-        sweepId: int64(i + 1), vibrator: 10 + i, shotId: int64(100 + i))))
+      shots.add parseDat(
+        synthDat(
+          SynthDat(
+            samples: 100,
+            fileNumber: 7001 + i,
+            sweepId: int64(i + 1),
+            vibrator: 10 + i,
+            shotId: int64(100 + i),
+          )
+        )
+      )
     let opts = DatWriteOptions()
-    var w = openSeismicWriter(dir / "m.sgy", SegyOutputOptions(
-      text: withShotCard(textCards(shots[0], opts))))
+    var w = openSeismicWriter(
+      dir / "m.sgy", SegyOutputOptions(text: withShotCard(textCards(shots[0], opts)))
+    )
     for sh in shots:
       w.addShotBlock(sh, opts)
     for sh in shots:
@@ -388,8 +467,9 @@ proc main*() =
         doAssert f.traceKeys(4 * i + c).record == float64(7001 + i)
       checkRaw(f.rawBlocks[i], shots[i])
     f.close()
-    var d = openSeismicWriter(dir / "m.sgd", SegdOutputOptions(sampleIntervalUs: 1000,
-      numSamples: 100))
+    var d = openSeismicWriter(
+      dir / "m.sgd", SegdOutputOptions(sampleIntervalUs: 1000, numSamples: 100)
+    )
     for sh in shots:
       d.writeSegdTraces(sh, opts)
     doAssert d.close().len == 0
@@ -429,7 +509,8 @@ proc main*() =
     s.writeSegd(dir / "v.sgd")
     p = openSeismic(dir / "p.sgd", keys = true)
     v = openSeismic(dir / "v.sgd", keys = true)
-    doAssert p.blocksOf(reg).len == 0 and p.index.segdRecords[0].externalHeaderBlocks == 0
+    doAssert p.blocksOf(reg).len == 0 and
+      p.index.segdRecords[0].externalHeaderBlocks == 0
     doAssert p.readBack(4) == v.readBack(4)
     for i in 0 ..< p.len:
       doAssert $p.traceKeys(i) == $v.traceKeys(i) # NaN fields: compare as text
@@ -437,7 +518,11 @@ proc main*() =
     v.close()
     # a file with the layout is not claimed by the maps once the card is gone
     var cards = textCards(s, DatWriteOptions(vendorLayout: false))
-    s.writeSegy(dir / "t.sgy", SegyOutputOptions(text: cards), DatWriteOptions(vendorLayout: false))
+    s.writeSegy(
+      dir / "t.sgy",
+      SegyOutputOptions(text: cards),
+      DatWriteOptions(vendorLayout: false),
+    )
     # (no card 37 in a user's text header without the layout: no block is decoded)
     var plainFile = openSeismic(dir / "t.sgy")
     doAssert plainFile.blocksOf(reg).len == 0
@@ -446,24 +531,62 @@ proc main*() =
   block blockLimits:
     ## A shot that does not fit the block is refused in words, never wrapped or
     ## overwritten; with the layout off it is written.
-    proc refused(sh: DatShot; words: openArray[string]; dat = DatWriteOptions()) =
+    proc refused(sh: DatShot, words: openArray[string], dat = DatWriteOptions()) =
       for segd in [false, true]:
         let p = dir / "limit.out"
         try:
-          if segd: sh.writeSegd(p, dat) else: sh.writeSegy(p, dat = dat)
+          if segd:
+            sh.writeSegd(p, dat)
+          else:
+            sh.writeSegy(p, dat = dat)
           doAssert false, "was written: " & $words
         except DatWriteError as e:
           for w in words:
             doAssert w in e.msg, w & " not in " & e.msg
         doAssert not fileExists(p)
-    for (name, tweak) in [("controller serial", proc (x: var DatShot) = x.controllerSerial = -1),
-        ("file number", proc (x: var DatShot) = x.fileNumber = 1'i64 shl 40),
-        ("source line", proc (x: var DatShot) = x.sourceLine = 4_294_967_296'i64),
-        ("source station", proc (x: var DatShot) = x.sourceStation = -5),
-        ("shot id", proc (x: var DatShot) = x.shotId = 1'i64 shl 33),
-        ("sweep id", proc (x: var DatShot) = x.sweepId = -1),
-        ("source index", proc (x: var DatShot) = x.sourceIndex = 1'i64 shl 32),
-        ("trailer counter", proc (x: var DatShot) = x.trailerCounter = -2)]:
+
+    for (name, tweak) in [
+      (
+        "controller serial",
+        proc(x: var DatShot) =
+          x.controllerSerial = -1,
+      ),
+      (
+        "file number",
+        proc(x: var DatShot) =
+          x.fileNumber = 1'i64 shl 40,
+      ),
+      (
+        "source line",
+        proc(x: var DatShot) =
+          x.sourceLine = 4_294_967_296'i64,
+      ),
+      (
+        "source station",
+        proc(x: var DatShot) =
+          x.sourceStation = -5,
+      ),
+      (
+        "shot id",
+        proc(x: var DatShot) =
+          x.shotId = 1'i64 shl 33,
+      ),
+      (
+        "sweep id",
+        proc(x: var DatShot) =
+          x.sweepId = -1,
+      ),
+      (
+        "source index",
+        proc(x: var DatShot) =
+          x.sourceIndex = 1'i64 shl 32,
+      ),
+      (
+        "trailer counter",
+        proc(x: var DatShot) =
+          x.trailerCounter = -2,
+      ),
+    ]:
       var sh = s
       tweak(sh)
       refused(sh, [name, "32 bits", "vendorLayout"])
@@ -472,8 +595,15 @@ proc main*() =
       if name in ["trailer counter", "sweep id", "shot id"]:
         plain.writeSegy(dir / "plain.sgy", dat = DatWriteOptions(vendorLayout: false))
     var odd = s
-    odd.trigger = DatTime(year: 70000, month: 300, day: 1, hour: 99999, minute: 0, second: 0,
-      nanosecond: 1_000_000_000)
+    odd.trigger = DatTime(
+      year: 70000,
+      month: 300,
+      day: 1,
+      hour: 99999,
+      minute: 0,
+      second: 0,
+      nanosecond: 1_000_000_000,
+    )
     refused(odd, ["trigger time", "shot block"])
     # the QC record and the raw records have their sizes
     for n in [1, 239, 241, 300, 1792, 1793, 100000]:
@@ -494,7 +624,9 @@ proc main*() =
     refused(s, ["pound-force per count", "nan"], DatWriteOptions(lbfPerCount: NaN))
     refused(s, ["pound-force per count", "inf"], DatWriteOptions(lbfPerCount: Inf))
     doAssertRaises(DatWriteError):
-      s.writeSegy(dir / "neg.sgy", dat = DatWriteOptions(lbfPerCount: -0.5, vendorLayout: false))
+      s.writeSegy(
+        dir / "neg.sgy", dat = DatWriteOptions(lbfPerCount: -0.5, vendorLayout: false)
+      )
     # a record that is the wrong size is not looked at when the layout is off
     short.writeSegy(dir / "s.sgy", dat = DatWriteOptions(vendorLayout: false))
 
@@ -504,9 +636,12 @@ proc main*() =
     let noGga = parseDat(synthDat(SynthDat(samples: 60, text: "no gga here")))
     var noFix = parseDat(synthDat(SynthDat(samples: 60)))
     noFix.fix.latitudeDeg = NaN
-    doAssert writtenPositions(noGga, dpGga) == dpNone and writtenPositions(s, dpGga) == dpGga
-    doAssert writtenPositions(noFix, dpFix) == dpNone and writtenPositions(noFix, dpGga) == dpGga
-    doAssert writtenPositions(noGga, dpFix) == dpFix and writtenPositions(s, dpNone) == dpNone
+    doAssert writtenPositions(noGga, dpGga) == dpNone and
+      writtenPositions(s, dpGga) == dpGga
+    doAssert writtenPositions(noFix, dpFix) == dpNone and
+      writtenPositions(noFix, dpGga) == dpGga
+    doAssert writtenPositions(noGga, dpFix) == dpFix and
+      writtenPositions(s, dpNone) == dpNone
     doAssert shotBlock(noGga, DatWriteOptions(positions: dpGga))[179] == 0
     doAssert shotBlock(noFix, DatWriteOptions(positions: dpFix))[179] == 0
     doAssert shotBlock(s, DatWriteOptions(positions: dpGga))[179] == 1
@@ -526,23 +661,26 @@ proc main*() =
     ## The reason is cut at the last space within 76 characters, not in a word.
     var sh = s
     sh.complete = false
-    sh.incompleteWhy = "the file holds 50 of the 226 blocks its header announces: the " &
+    sh.incompleteWhy =
+      "the file holds 50 of the 226 blocks its header announces: the " &
       "recording stopped or the copy was cut short"
     let b = shotBlock(sh, DatWriteOptions())
     let text = cast[string](b[180 ..< 256]).strip(leading = false)
-    doAssert text == "the file holds 50 of the 226 blocks its header announces: the recording",
-      text
+    doAssert text ==
+      "the file holds 50 of the 226 blocks its header announces: the recording", text
     doAssert text.len <= 76 and sh.incompleteWhy.startsWith(text)
     sh.incompleteWhy = "x".repeat(200) # no space: cut at 76
-    doAssert cast[string](shotBlock(sh, DatWriteOptions())[180 ..< 256]) == "x".repeat(76)
+    doAssert cast[string](shotBlock(sh, DatWriteOptions())[180 ..< 256]) ==
+      "x".repeat(76)
     sh.incompleteWhy = "short words"
     doAssert cast[string](shotBlock(sh, DatWriteOptions())[180 ..< 256]).strip(
-      leading = false) == "short words"
+      leading = false
+    ) == "short words"
 
   block shotBlockLimits:
     ## `shotBlock` called on its own refuses what does not fit, in words, instead of
     ## writing a wrapped or cut number.
-    proc refusedBlock(name: string; tweak: proc (x: var DatShot)) =
+    proc refusedBlock(name: string, tweak: proc(x: var DatShot)) =
       var sh = s
       tweak(sh)
       try:
@@ -550,16 +688,59 @@ proc main*() =
         doAssert false, name & ": a block was written"
       except DatWriteError as e:
         doAssert "does not fit" in e.msg or "bytes" in e.msg, e.msg
-    refusedBlock("negative", proc (x: var DatShot) = x.fileNumber = -1)
-    refusedBlock("40 bits", proc (x: var DatShot) = x.fileNumber = 1'i64 shl 40)
-    refusedBlock("serial", proc (x: var DatShot) = x.controllerSerial = -3)
-    refusedBlock("year", proc (x: var DatShot) = x.trigger.year = 70000)
-    refusedBlock("month", proc (x: var DatShot) = x.trigger.month = -1)
-    refusedBlock("height", proc (x: var DatShot) = x.fix.heightDm = 40000)
-    refusedBlock("fix satellites", proc (x: var DatShot) = x.fix.satellites = 300)
-    refusedBlock("fix hdop", proc (x: var DatShot) = x.fix.hdop = 30.0)
-    refusedBlock("qc length", proc (x: var DatShot) = x.qc.raw.add 0'u8)
-    refusedBlock("record length", proc (x: var DatShot) = x.records[0].bytes.add 0'u8)
+
+    refusedBlock(
+      "negative",
+      proc(x: var DatShot) =
+        x.fileNumber = -1,
+    )
+    refusedBlock(
+      "40 bits",
+      proc(x: var DatShot) =
+        x.fileNumber = 1'i64 shl 40,
+    )
+    refusedBlock(
+      "serial",
+      proc(x: var DatShot) =
+        x.controllerSerial = -3,
+    )
+    refusedBlock(
+      "year",
+      proc(x: var DatShot) =
+        x.trigger.year = 70000,
+    )
+    refusedBlock(
+      "month",
+      proc(x: var DatShot) =
+        x.trigger.month = -1,
+    )
+    refusedBlock(
+      "height",
+      proc(x: var DatShot) =
+        x.fix.heightDm = 40000,
+    )
+    refusedBlock(
+      "fix satellites",
+      proc(x: var DatShot) =
+        x.fix.satellites = 300,
+    )
+    refusedBlock(
+      "fix hdop",
+      proc(x: var DatShot) =
+        x.fix.hdop = 30.0,
+    )
+    refusedBlock(
+      "qc length",
+      proc(x: var DatShot) =
+        x.qc.raw.add 0'u8
+      ,
+    )
+    refusedBlock(
+      "record length",
+      proc(x: var DatShot) =
+        x.records[0].bytes.add 0'u8
+      ,
+    )
     # the words name the value
     var sh = s
     sh.fileNumber = 1'i64 shl 40
@@ -581,16 +762,22 @@ proc main*() =
   block refusals:
     ## Rev 0 has no stanzas: refused in words, or written plain.
     doAssertRaises(DatWriteError):
-      s.writeSegy(dir / "r0.sgy", SegyOutputOptions(revision: SegyRevision(major: 0,
-        minor: 0)))
+      s.writeSegy(
+        dir / "r0.sgy", SegyOutputOptions(revision: SegyRevision(major: 0, minor: 0))
+      )
     try:
-      s.writeSegy(dir / "r0.sgy", SegyOutputOptions(revision: SegyRevision(major: 0,
-        minor: 0)))
+      s.writeSegy(
+        dir / "r0.sgy", SegyOutputOptions(revision: SegyRevision(major: 0, minor: 0))
+      )
     except DatWriteError as e:
-      doAssert "Rev 1 or later" in e.msg and "vendorLayout" in e.msg and "file number" in e.msg
+      doAssert "Rev 1 or later" in e.msg and "vendorLayout" in e.msg and
+        "file number" in e.msg
     doAssert not fileExists(dir / "r0.sgy")
-    s.writeSegy(dir / "r0.sgy", SegyOutputOptions(revision: SegyRevision(major: 0, minor: 0)),
-      DatWriteOptions(vendorLayout: false))
+    s.writeSegy(
+      dir / "r0.sgy",
+      SegyOutputOptions(revision: SegyRevision(major: 0, minor: 0)),
+      DatWriteOptions(vendorLayout: false),
+    )
     var r0 = openSeismic(dir / "r0.sgy")
     doAssert r0.len == 4
     r0.close()
