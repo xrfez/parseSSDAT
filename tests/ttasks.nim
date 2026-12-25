@@ -3,14 +3,34 @@
 ## with a space too, exits 1 when a file fails and 2 for an unknown name, and does not link an
 ## unchanged tester again; the tester and its compiler cache lie in the checkout's bin/, under
 ## names no other build uses; `nim testRelease` runs the named file as release and as danger,
-## each from a program and a cache folder of its own, with the caller's --flags added to the
-## task's. The tester itself is guarded by ttester.nim.
+## each from a program and a cache folder of its own, with the caller's --flags before the
+## task's; so does `nim asan`; the log that a failed `nim test` names is there afterwards. The
+## tester itself is guarded by ttester.nim.
 ##
 ## Seen to fail: with one cache folder for all flags; with the --check-args question taken out
 ## of config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
-## replacing the first; with the tester built as bin/tester; without --nimcache there.
+## replacing the first; with the tester built as bin/tester; without --nimcache there; with the
+## task's --flags before the caller's, in `testRelease` and in `asan`; with old logs removed
+## before --check-args leaves.
 
-import std/[os, osproc, strutils, times]
+import std/[os, osproc, sequtils, strutils, times]
+
+proc checkAsanFlags(checkout: string, task: proc(args, dir: string): (string, int)) =
+  ## `nim asan` in a checkout whose tester only prints its arguments, so that no clang is needed.
+  createDir(checkout / "tests")
+  copyFile(currentSourcePath().parentDir.parentDir / "config.nims", checkout / "config.nims")
+  writeFile(
+    checkout / "tests" / "tester.nim",
+    "import std/os\nfor arg in commandLineParams(): echo \"argument \", arg\n",
+  )
+  let (o, code) = task("asan tquoted --flags:-d:extra", checkout)
+  doAssert code == 0, o
+  let given = o.splitLines.filterIt(it.startsWith("argument "))
+  doAssert given.len == 3 and given[0] == "argument tquoted" and
+    given[1] == "argument --flags:-d:extra" and
+    given[2].startsWith("argument --flags:--cc:clang "),
+    "the task's flags do not come last: " & $given
+  doAssert given[2].endsWith("--passL:-fsanitize=address"), $given
 
 proc main() =
   let fx = getTempDir() / "parseSSDAT-ttasks-" & $getCurrentProcessId()
@@ -21,7 +41,8 @@ proc main() =
   for d in [tests, spaced, state]:
     createDir(d)
   let here = currentSourcePath().parentDir
-  copyFile(here / "tester.nim", tests / "tester.nim")
+  for name in ["tester.nim", "tester.nims"]:
+    copyFile(here / name, tests / name)
   copyFile(here.parentDir / "config.nims", fx / "config.nims")
   writeFile(spaced / "spacemod.nim", "proc spaced*(): int = 7\n")
   writeFile(
@@ -39,10 +60,10 @@ doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
   putEnv("FX_STATE", state)
   putEnv("XDG_CACHE_HOME", fx / "cache")
   let pathFlag = quoteShell("--flags:--path:\"" & spaced & "\"")
-  proc task(args: string): (string, int) =
+  proc task(args: string, dir = fx): (string, int) =
     # Only the copied config.nims counts, wherever the temporary directory lies.
     execCmdEx(quoteShell(getCurrentCompilerExe()) & " --skipParentCfg " & args,
-      workingDir = fx)
+      workingDir = dir)
 
   try:
     # Through the task: the name, the option and a value with a space reach the tester.
@@ -54,6 +75,8 @@ doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
     let (failing, failingCode) = task("test t124 --once")
     doAssert failingCode == 1 and "FAIL   t124 (exit 124," in failing,
       "exit " & $failingCode & ":\n" & failing
+    let log = failing.split("(exit 124, log ")[1].split(')')[0]
+    doAssert fileExists(log), "the log of a failed run is gone: " & log
     let (unknown, unknownCode) = task("test nosuchtest")
     doAssert unknownCode == 2 and "tester: no test named nosuchtest" in unknown,
       "exit " & $unknownCode & ":\n" & unknown
@@ -68,6 +91,9 @@ import std/os
 let f = open(getEnv("FX_STATE") / "modes", fmAppend)
 f.writeLine (if defined(danger): "danger " else: "release "), getAppFilename()
 f.close
+let g = open(getEnv("FX_STATE") / "flags", fmAppend)
+g.writeLine getEnv("NIM_TEST_FLAGS")
+g.close
 doAssert defined(release) or defined(danger)
 doAssert defined(extra)
 """,
@@ -79,9 +105,13 @@ doAssert defined(extra)
     doAssert modes[0].startsWith("release ") and modes[1].startsWith("danger "), $modes
     doAssert modes[0].split(' ', 1)[1] != modes[1].split(' ', 1)[1],
       "release and danger share a program: " & $modes
-    # The names differ anyway, by the tester's process id: the folders must too.
-    doAssert modes[0].split(' ', 1)[1].parentDir != modes[1].split(' ', 1)[1].parentDir,
-      "release and danger share a cache folder: " & $modes
+    # The run folders differ anyway, by the tester's process id: the folders around them must too.
+    let caches = modes.mapIt(it.split(' ', 1)[1].parentDir.parentDir)
+    doAssert caches[0] != caches[1], "release and danger share a cache folder: " & $modes
+    let flags = readFile(state / "flags").strip.splitLines
+    doAssert flags == ["-d:extra -d:release", "-d:extra -d:danger"],
+      "the task's flags do not come last: " & $flags
+    checkAsanFlags(fx / "asan", task)
   finally:
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")

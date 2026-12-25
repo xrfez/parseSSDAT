@@ -7,30 +7,40 @@
 ## errors; a named file that an option leaves out is printed as SKIP; a temporary directory or
 ## a program that cannot be removed is named and costs no report; the line "All test files
 ## completed." ends a run of every file that passed, and no other; two checkouts with one
-## XDG_CACHE_HOME, tested at the same time, each run their own programs; a program is named for
-## its tester and removed with it. What the tasks of config.nims add is in ttasks.nim.
+## XDG_CACHE_HOME, built and tested at the same time by `nim c -r tests/tester.nim`, each run
+## their own tester and their own programs, also when a path has a space; two testers in one
+## checkout each keep their programs and logs and give their verdict; the logs a report names
+## stay until a later run starts; that run removes what a killed tester and testers that have
+## ended left, and nothing of a process that lives or may not be asked about; programs are
+## removed with their tester. What the tasks of config.nims add is in ttasks.nim.
 ##
 ## Seen to fail: with the last line printed for a named run, or with failures, or by
 ## --compile-only; with NIM_TEST_FLAGS set to the flags as typed; with --check-args running
-## the tests; with the checkout's path taken out of the cache folder's hash; with the process id
-## taken out of a program's name; with the programs not removed; with the last line printed for a
-## run that an option narrowed; with a helper file taken for a test; without the SKIP line; with
-## the error of a directory's or a program's removal not caught; with the hung file not killed.
+## the tests; with the checkout's path taken out of the cache folder's hash; without
+## tests/tester.nims; with the process id taken out of the run folder's name, or of a
+## program's; with old run folders not removed, or removed before --check-args leaves, or while
+## their tester lives, or when its process may not be asked about; with a folder whose name
+## holds no process id not passed over; with the folder of an earlier tester of the same
+## process id kept; with the programs not removed; with the last line printed for a run that an
+## option narrowed; with a helper file taken for a test; without the SKIP line; with the error
+## of a directory's or a program's removal not caught; with the hung file not killed.
 
 import std/[algorithm, monotimes, os, osproc, sequtils, streams, strutils, times]
 
-proc startBuild(checkout: string): Process =
-  ## Starts building the tester of `checkout`, with a compiler cache of its own.
+proc startByHand(checkout: string, args: openArray[string]): Process =
+  ## Starts building and running the tester of `checkout` as one does by hand: nothing says
+  ## where its compiler cache goes.
   startProcess(
     getCurrentCompilerExe(),
-    args = [
+    args = @[
       "c",
+      "-r",
+      "--skipParentCfg", # wherever the temporary directory lies
       "--hints:off",
       "--warnings:off",
-      "--nimcache:" & checkout / "nimcache",
       "-o:" & checkout / "tests" / "tester".addFileExt(ExeExt),
       checkout / "tests" / "tester.nim",
-    ],
+    ] & @args,
     options = {poStdErrToStdOut},
   )
 
@@ -48,8 +58,8 @@ proc finish(p: Process): (string, int) =
   p.close
 
 proc checkTwoCheckouts(one, two, state: string) =
-  ## A file of one name fails in checkout `one` and passes in `two`; both testers run at the same
-  ## time and share XDG_CACHE_HOME.
+  ## A file of one name fails in checkout `one` and passes in `two`; both testers are built and
+  ## run at the same time and share XDG_CACHE_HOME. Leaves both built.
   const recorded = """
 import std/os
 writeFile(getEnv("FX_STATE") / "same-$1", getAppFilename())
@@ -59,11 +69,7 @@ quit $1
   writeFile(two / "tests" / "tsame.nim", recorded % "0")
   var running: seq[Process]
   for checkout in [one, two]:
-    running.add startProcess(
-      checkout / "tests" / "tester".addFileExt(ExeExt),
-      args = ["tsame", "--once"],
-      options = {poStdErrToStdOut},
-    )
+    running.add startByHand(checkout, ["tsame", "--once"])
   let (failing, failingCode) = finish(running[0])
   let (passing, passingCode) = finish(running[1])
   doAssert failingCode == 1 and "FAIL   tsame (exit 1," in failing,
@@ -71,9 +77,124 @@ quit $1
   doAssert passingCode == 0 and "PASS   tsame" in passing,
     "exit " & $passingCode & " in the checkout whose file passes:\n" & passing
   let programs = [readFile(state / "same-1"), readFile(state / "same-0")]
-  doAssert programs[0].parentDir != programs[1].parentDir,
+  # The folder around the run's own, whose name differs anyway.
+  doAssert programs[0].parentDir.parentDir != programs[1].parentDir.parentDir,
     "two checkouts share a cache folder: " & $programs
+  for checkout in [one, two]:
+    doAssert dirExists(checkout / "bin" / "tester-cache"),
+      "the tester's compiler cache is not in its checkout " & checkout
   removeFile(one / "tests" / "tsame.nim") # the runs after this take every file
+
+proc runFolders(cache: string): seq[string] =
+  toSeq(walkDirs(cache / "run-*")).sorted
+
+proc namedLogs(output: string): seq[string] =
+  ## The log files that the report in `output` names.
+  for line in output.splitLines:
+    if ", log " in line:
+      result.add line.split(", log ")[1].strip(leading = false, chars = {')'})
+
+proc startWaiting(checkout, state, who, args: string): Process =
+  ## Starts a tester on tkeep.nim as `who`; returns when that file has run into its wait.
+  putEnv("FX_WHO", who)
+  result = startProcess(
+    checkout / "tests" / "tester".addFileExt(ExeExt),
+    args = args.splitWhitespace,
+    options = {poStdErrToStdOut},
+  )
+  while not fileExists(state / who & ".waits"):
+    doAssert result.running, who & " ended early:\n" & result.outputStream.readAll
+    sleep 20
+
+proc writeKeep(checkout: string) =
+  ## tkeep.nim always fails. When it has run before under the same FX_WHO it first waits for
+  ## `<who>.go`, for 100 s at most: nothing may stay behind when this test itself fails.
+  writeFile(
+    checkout / "tests" / "tkeep.nim",
+    """
+import std/os
+let mine = getEnv("FX_STATE") / getEnv("FX_WHO")
+echo "run by ", getEnv("FX_WHO")
+writeFile(mine & ".program", getAppFilename())
+if fileExists(mine & ".ran"):
+  writeFile(mine & ".waits", "")
+  for _ in 1 .. 5000:
+    if fileExists(mine & ".go"):
+      break
+    sleep 20
+writeFile(mine & ".ran", "")
+quit 1
+""",
+  )
+
+proc killedTester(checkout, state: string): string =
+  ## Kills a tester while its test runs; returns the program that this leaves.
+  writeFile(state / "killed.ran", "") # so that the first try waits
+  let p = startWaiting(checkout, state, "killed", "tkeep --once")
+  p.kill
+  discard p.waitForExit
+  p.close
+  result = readFile(state / "killed.program")
+  doAssert fileExists(result), "a killed tester leaves no program: " & result
+  writeFile(state / "killed.go", "")
+
+proc startOnOldRun(checkout, cache: string): (string, int) =
+  ## Runs tsame.nim. On POSIX the tester finds a run folder with its own process id: the shell
+  ## makes it and then becomes the tester.
+  let run = quoteShell(checkout / "tests" / "tester".addFileExt(ExeExt)) & " tsame --once"
+  when defined(windows):
+    execCmdEx(run)
+  else:
+    let folder = quoteShell(cache / "run-") & "$$"
+    execCmdEx("mkdir " & folder & " && : > " & folder & "/stale && exec " & run)
+
+proc checkSideBySide(checkout, state: string) =
+  ## Two testers in one checkout, after a killed one; then what the next run removes.
+  # The first is of a process of the system: it lives, and asking about it is refused. The
+  # others are no tester's.
+  const kept = [
+    (when defined(windows): "run-4" else: "run-1"), "run-notes", "run-99999999999"
+  ]
+  writeKeep(checkout)
+  let left = killedTester(checkout, state)
+  let cache = left.parentDir.parentDir
+  for name in kept:
+    createDir(cache / name)
+  # `one` has failed once and is in its second try while `two` starts and ends.
+  let one = startWaiting(checkout, state, "one", "tkeep")
+  doAssert not fileExists(left), "a killed tester's program was kept: " & left
+  putEnv("FX_WHO", "two")
+  let (outTwo, codeTwo) = tester(checkout, "tkeep --once")
+  let program = readFile(state / "one.program")
+  doAssert fileExists(program), "a running tester's program was removed: " & program
+  writeFile(state / "one.go", "")
+  let (outOne, codeOne) = finish(one)
+  delEnv("FX_WHO")
+  removeFile(checkout / "tests" / "tkeep.nim") # the runs after this take every file
+
+  # Asked for its arguments only, as `nim test` does after a failure, a tester removes nothing.
+  let (checked, checkedCode) = tester(checkout, "tsame --check-args")
+  doAssert checkedCode == 0, checked
+  for (who, o, code, count) in [
+    ("one", outOne, codeOne, 2), ("two", outTwo, codeTwo, 1)
+  ]:
+    doAssert code == 1 and "0 of 1 passed, 1 FAILED" in o,
+      who & " gives no verdict (exit " & $code & "):\n" & o
+    let logs = namedLogs(o)
+    doAssert logs.len == count, o
+    for log in logs:
+      doAssert fileExists(log), "a log that " & who & " names is gone: " & log
+      doAssert readFile(log).strip == "run by " & who, log & ":\n" & readFile(log)
+
+  let (next, nextCode) = startOnOldRun(checkout, cache)
+  doAssert nextCode == 0, next
+  let folders = runFolders(cache)
+  for name in kept:
+    doAssert cache / name in folders, name & " was removed: " & $folders
+  doAssert folders.len == kept.len + 1, "old run folders were kept: " & $folders
+  for folder in folders:
+    doAssert not fileExists(folder / "stale"),
+      "the folder of an earlier tester with the same process id was kept: " & folder
 
 proc checkLeftOut(checkout: string) =
   ## Files that an option leaves out, in a checkout that holds tsame.nim only.
@@ -192,6 +313,9 @@ proc checkNothingShared(state: string) =
   doAssert programs.len == 3, $programs # as `dirs`
   doAssert programs.deduplicate.len == 3,
     "two testers gave a program the same name: " & $programs
+  # In the compiler cache that testers share, the compiler keeps a file named for the program.
+  doAssert programs.mapIt(it.extractFilename).deduplicate.len == 3,
+    "programs of two testers differ in their folder only: " & $programs
   for p in programs:
     doAssert not fileExists(p), "program left behind: " & p
 
@@ -214,24 +338,24 @@ proc main() =
   let tests = fx / "tests"
   let spaced = fx / "dir with space"
   let state = fx / "state"
-  let other = fx / "other" # a second checkout
+  let other = fx / "other checkout"
   removeDir(fx)
   for d in [tests, spaced, state, other / "tests"]:
     createDir(d)
   let here = currentSourcePath().parentDir
   for checkout in [fx, other]:
-    copyFile(here / "tester.nim", checkout / "tests" / "tester.nim")
+    for name in ["tester.nim", "tester.nims"]:
+      copyFile(here / name, checkout / "tests" / name)
   writeFirstTests(tests, spaced)
   putEnv("FX_STATE", state)
-  putEnv("XDG_CACHE_HOME", fx / "cache")
+  putEnv("XDG_CACHE_HOME", fx / "shared")
   let pathFlag = quoteShell("--flags:--path:\"" & spaced & "\"")
   proc tester(args: string): (string, int) =
     tester(fx, args)
 
   try:
-    for build in [startBuild(fx), startBuild(other)]:
-      let (buildLog, buildCode) = finish(build)
-      doAssert buildCode == 0, "the tester does not compile:\n" & buildLog
+    checkTwoCheckouts(fx, other, state)
+    putEnv("XDG_CACHE_HOME", fx / "cache")
     let (out1, code1) = tester(pathFlag)
     doAssert code1 == 0, "first tester run failed:\n" & out1
     doAssert "PASS   tquoted" in out1, out1
@@ -242,18 +366,21 @@ proc main() =
       "the failing run's output is not shown:\n" & out1
     let caches = toSeq(walkDirs(fx / "cache" / "nim" / "parseSSDAT-tests*"))
     doAssert caches.len == 1, $caches
-    let cache = caches[0]
-    doAssert "FIRST-RUN-DIAGNOSTIC" in readFile(cache / "tflaky.fail.log")
-    doAssert "second run ok" in readFile(cache / "tflaky.log")
+    let firstRun = runFolders(caches[0])
+    doAssert firstRun.len == 1, $firstRun
+    doAssert "FIRST-RUN-DIAGNOSTIC" in readFile(firstRun[0] / "tflaky.fail.log")
+    doAssert "second run ok" in readFile(firstRun[0] / "tflaky.log")
     let (out2, code2) =
       tester("ta tflaky " & pathFlag) # tflaky passes now: its old failure log goes
     doAssert code2 == 0, "second tester run failed:\n" & out2
     doAssert not completed(out2), "a run of named files claims to be complete:\n" & out2
-    doAssert not fileExists(cache / "tflaky.fail.log"), "a stale failure log was kept"
+    let secondRun = runFolders(caches[0])
+    doAssert secondRun.len == 1, "an old run's logs were kept: " & $secondRun
+    doAssert fileExists(secondRun[0] / "tflaky.log"), $secondRun
+    doAssert not fileExists(secondRun[0] / "tflaky.fail.log"), "a stale failure log was kept"
     checkNothingShared(state)
     for n in ["ta", "tb", "tflaky"]: # done with; the runs below take every file
       removeFile(tests / n & ".nim")
-    checkTwoCheckouts(fx, other, state)
     # Written only now, so the runs above do not pick it up. It fails when it runs, so exit 0
     # shows that it did not.
     writeFile(tests / "t124.nim", "quit 124\n")
@@ -280,6 +407,7 @@ proc main() =
     doAssert hungCode == 1, hung
     doAssert "FAIL   tslow (timed out after 2s," in hung, hung
     doAssert not fileExists(state / "woke"), "the hung file ran to its end:\n" & hung
+    checkSideBySide(other, state)
     checkLeftOut(other)
     checkUnremovable(other, state)
     checkArguments(fx)

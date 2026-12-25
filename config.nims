@@ -38,14 +38,15 @@ task test, "Run the tests: every tests/t*.nim, in parallel (names narrow it)":
   runTests namesAfter("test")
 
 task testRelease, "Run the tests in -d:release and -d:danger builds (names narrow it)":
+  # The task's own --flags come last, here and in `asan`: for the compiler a later flag wins.
   let names = namesAfter("testRelease")
-  runTests " --flags:-d:release" & names
-  runTests " --flags:-d:danger" & names
+  runTests names & " --flags:-d:release"
+  runTests names & " --flags:-d:danger"
 
 task asan, "Run the tests under AddressSanitizer (clang; names narrow it)":
-  runTests " " & quoteShell("--flags:--cc:clang -d:useMalloc -d:noSignalHandler " &
+  runTests namesAfter("asan") & " " & quoteShell("--flags:--cc:clang -d:useMalloc -d:noSignalHandler " &
     "--debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer " &
-    "--passL:-fsanitize=address") & namesAfter("asan")
+    "--passL:-fsanitize=address")
 
 task bench, "Files per second and MB/s of the decoder on synthetic files (release build)":
   ## `nim c -d:release -r bench/bench.nim <folder>` runs it over your own files.

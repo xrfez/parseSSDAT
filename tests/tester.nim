@@ -40,12 +40,17 @@
 ## TMP, TEMP, so getTempDir() returns it), removed when the tester ends: two files, a retry,
 ## or two testers at once never share temporary files. Programs, compiler caches and logs
 ## are kept in a folder per checkout and --flags value, under XDG_CACHE_HOME when it is set:
-## neither two checkouts nor a release and a danger run ever use each other's. A program has
-## the tester's process id in its name and is removed when the tester ends, so two runs in one
-## checkout never execute each other's; the caches and the logs they share. A temporary
-## directory or program that cannot be removed is named in one line before the report.
-## Ctrl-C ends the tester but not a test already running, and the run's temporary directories
-## and programs stay.
+## neither two checkouts nor a release and a danger run ever use each other's. In it each run
+## has a folder of its own, `run-<the tester's process id>`, for its programs and logs, so two
+## runs in one checkout never touch each other's; the compiler caches they share. The programs
+## are removed when the tester ends. The logs stay for whoever reads the report, until a later
+## run with the same --flags starts: it removes the folders of runs whose tester is gone.
+## A temporary directory, program or old run's folder that cannot be removed is named in one
+## line before the report.
+## Ctrl-C ends the tester but not a test already running. The run's temporary directories then
+## stay, and its programs until that later run.
+## The tester's own compiler cache is bin/tester-cache in the checkout (tests/tester.nims);
+## `nim test` and the other tasks use bin/tester-task-cache.
 ## A failing file is run once more; if it then passes it is reported FLAKY (a bug
 ## to chase, not noise). The failing run's log is kept as `<name>.fail.log` and its
 ## end is printed with either verdict. Prints "N of M passed, K FAILED, F flaky" and exits 1 on
@@ -55,7 +60,7 @@
 
 import std/[algorithm, hashes, os, osproc, parseopt, sequtils, strtabs, strutils, times]
 when defined(windows):
-  import std/streams
+  import std/[streams, winlean]
 else:
   import std/posix
 
@@ -63,7 +68,8 @@ const project = "parseSSDAT" ## names the cache and temporary folders
 
 type
   Test = object
-    name, file, log: string
+    name, file: string
+    log, failLog, compileLog: string ## failLog: the first run's log, when there was a second
     display, alone, notWindows: bool
 
   Running = object
@@ -124,9 +130,41 @@ proc wholeNumber(key, val: string): int =
   if result < 0:
     quit "tester: --" & key & " needs 0 or more, not " & val, 2
 
+proc isOver(pid: int): bool =
+  ## Whether no process has the id `pid`. False when the system does not say so for certain, as
+  ## for a process of another user that may not be asked about.
+  when defined(windows):
+    const errorInvalidParameter = 87'i32 # what OpenProcess says of an id nobody has
+    let h = openProcess(SYNCHRONIZE.DWORD, 0, pid.DWORD)
+    if h == 0:
+      result = getLastError() == errorInvalidParameter
+    else: # a process that has ended keeps its id while somebody holds a handle to it
+      result = waitForSingleObject(h, 0) == WAIT_OBJECT_0
+      discard closeHandle(h)
+  else:
+    result = posix.kill(pid.Pid, 0) != 0 and errno == ESRCH
+
+proc runFolder(cache: string, pid: int): string =
+  ## Where the tester with the process id `pid` keeps its programs and logs.
+  cache / "run-" & $pid
+
+proc oldRuns(cache: string): seq[string] =
+  ## The run folders in `cache` whose tester is gone. One with this tester's own process id is
+  ## an earlier tester's that had the same id.
+  for kind, dir in walkDir(cache):
+    let name = dir.lastPathPart
+    if kind == pcDir and name.startsWith("run-"):
+      let pid =
+        try:
+          parseInt(name["run-".len .. ^1])
+        except ValueError:
+          0
+      if pid in 1 .. int32.high.int and (pid == getCurrentProcessId() or pid.isOver):
+        result.add dir
+
 proc cleanUp(dirs, programs: seq[string]) =
-  ## Removes what the run made. What cannot be removed (on Windows a file that a process still
-  ## holds open) is named and left behind: it must not cost the report.
+  ## Removes what this run or an old one made. What cannot be removed (on Windows a file that a
+  ## process still holds open) is named and left behind: it must not cost the report.
   for d in dirs:
     try:
       removeDir(d)
@@ -184,7 +222,8 @@ proc main() =
       of "jobs", "j":
         jobs = max(1, wholeNumber(key, val))
       of "flags":
-        flags = strip(flags & " " & val) # added to those `nim testRelease` or `nim asan` gives
+        # In the order given: `nim testRelease` and `nim asan` put theirs last.
+        flags = strip(flags & " " & val)
       of "timeout":
         timeout = wholeNumber(key, val)
       of "no-display":
@@ -220,13 +259,13 @@ proc main() =
     # Two checkouts with one cache folder would compile over and run each other's programs.
     runTag = hash(dir & "\n" & flags).toHex
     cache = getEnv("XDG_CACHE_HOME", getTempDir()) / "nim" / (project & "-tests-" & runTag)
+    runDir = runFolder(cache, getCurrentProcessId())
     nim = getCurrentCompilerExe()
     xvfb =
       when defined(windows):
         ""
       else:
         findExe("xvfb-run")
-  createDir(cache)
   var tests: seq[Test]
   for f in walkFiles(dir / "t*.nim"):
     let n = f.extractFilename.changeFileExt("")
@@ -236,7 +275,9 @@ proc main() =
     tests.add Test(
       name: n,
       file: f,
-      log: cache / n & ".log",
+      log: runDir / n & ".log",
+      failLog: runDir / n & ".fail.log",
+      compileLog: runDir / n & ".compile.log",
       display: h.display,
       alone: h.alone,
       notWindows: h.notWindows,
@@ -272,9 +313,10 @@ proc main() =
   if checkArgs:
     quit 0
 
-  # Old failure logs would be read as this run's.
-  for t in tests:
-    removeFile(cache / t.name & ".fail.log")
+  # Not before --check-args has left: `nim test` asks with it after a failed run, whose logs
+  # are still to be read.
+  cleanUp(oldRuns(cache), @[])
+  createDir(runDir)
   var tmpDirs: seq[string]
 
   proc wrapped(log, exe: string, args: seq[string], tmp = ""): Process =
@@ -295,7 +337,9 @@ proc main() =
     )
 
   proc binary(t: Test): string =
-    cache / t.name / (t.name & "-" & $getCurrentProcessId()).addFileExt(ExeExt)
+    # The process id in the file's name too: the compiler names its build list in the shared
+    # cache for it, and refuses a list that another run has written for its own program.
+    runDir / (t.name & "-" & $getCurrentProcessId()).addFileExt(ExeExt)
 
   proc freshTmp(t: Test): string =
     # This tester's pid and a count: unique between files, compiles, retries and testers.
@@ -317,7 +361,7 @@ proc main() =
     for f in flags.splitFlags:
       args.add f
     args.add t.file
-    wrapped(cache / t.name & ".compile.log", nim, args, freshTmp(t))
+    wrapped(t.compileLog, nim, args, freshTmp(t))
 
   proc run(t: Test): Process =
     let tmp = freshTmp(t)
@@ -407,7 +451,7 @@ proc main() =
       if result[i].code == 0:
         ok.add i
       else:
-        copyFile(cache / tests[i].name & ".compile.log", tests[i].log)
+        copyFile(tests[i].compileLog, tests[i].log)
     if compileOnly:
       return
     let ran = runAll(ok, parallel, run, timeout)
@@ -432,9 +476,6 @@ proc main() =
     if c.code != 0 or c.hung:
       failed.add i
   let first = codes # the first run's codes; a retry overwrites `codes` for failed files
-  proc failLog(t: Test): string =
-    cache / t.name & ".fail.log"
-
   if failed.len > 0 and not once and not compileOnly:
     for i in failed:
       moveFile(tests[i].log, tests[i].failLog) # the retry rewrites the log
