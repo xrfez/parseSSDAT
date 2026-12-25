@@ -387,7 +387,7 @@ proc main*() =
         sweepId: int64(i), trigger: triggers[i])))
     var w = openSeismicWriter(dir / "m.sgy", SegyOutputOptions())
     for sh in shots:
-      w.writeSegyTraces(sh, extHeader = true) # the exact nanoseconds: a Rev 2 writer
+      w.writeSegyTraces(sh)
     doAssert w.close().len == 0
     var f = openSeismic(dir / "m.sgy", keys = true)
     doAssert f.len == 12
