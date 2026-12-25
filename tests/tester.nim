@@ -13,7 +13,8 @@
 ## option or its own mark leaves out is printed as SKIP with the reason.
 ##
 ## Options:
-##   --jobs:N          parallel files (default: half the cores)
+##   --jobs:N          parallel files (default: half the cores), also given to the tests as
+##                     NIM_TEST_JOBS: one that starts compilers or programs of its own keeps to it
 ##   --timeout:S       seconds before a file counts as hung (default 300; 0: no limit)
 ##   --flags:'...'     extra compiler flags for every file (e.g. sanitizers; never -r), also
 ##                     given to the tests as NIM_TEST_FLAGS (read it with parseCmdLine);
@@ -102,9 +103,9 @@ else:
 const
   project = "parseSSDAT" ## names the cache and temporary folders
   fileKb = 500 * 1024
-    ## the memory that one file is counted at. Measured with 32 cores, all its processes
-    ## together: tseg.nim 482 MB to compile for release and 395 MB for debug, tvendor.nim 456 MB
-    ## and 399 MB; 5 MB to run either
+    ## the memory that one file is counted at. Measured in parseSSDAT with 32 cores, all its
+    ## processes together: its largest file took 482 MB to compile for release, 395 MB for
+    ## debug, 5 MB to run. Raise it where a test of yours takes more
   killSeconds = 10 ## a killed process that is still there after this cannot be stopped
 
 type
@@ -392,6 +393,7 @@ proc main() =
   # Tests that build something themselves build it the same way. Quoted again word by word:
   # parseCmdLine does not know a quote inside a word (--path:"a b").
   putEnv("NIM_TEST_FLAGS", flags.splitFlags.quoteShellCommand)
+  putEnv("NIM_TEST_JOBS", $jobs)
 
   let
     dir = currentSourcePath().parentDir
