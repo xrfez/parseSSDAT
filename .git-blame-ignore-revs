@@ -1,0 +1,5 @@
+# Commits `git blame` should skip. To use this file:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# NPH1-2: nim fmt, nothing else
+59cbf1480cbeecea3b4ca99e06a0d438fddd5170
