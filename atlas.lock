@@ -3,7 +3,7 @@
     "parseSEG": {
       "dir": "$deps/parseSEG",
       "url": "https://github.com/xrfez/parseSEG",
-      "commit": "9ab1a4490e8ca9bfaadcfc65a3ac414112f93b24",
+      "commit": "4223ed4d9bb67fba25528db97f09026b9fbad7d5",
       "version": ""
     },
     "Arraymancer": {
