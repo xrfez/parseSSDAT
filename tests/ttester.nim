@@ -30,6 +30,15 @@ proc tester(checkout, args: string): (string, int) =
 proc completed(output: string): bool =
   "All test files completed." in output
 
+proc wholeOutput(p: Process): string =
+  ## Everything `p` prints, to the end. Not `readAll`: that stops at a short read, and on
+  ## Windows a pipe gives what is there.
+  while true:
+    let part = p.outputStream.readStr(4096)
+    if part.len == 0:
+      break
+    result.add part
+
 proc buildTesters(checkouts: openArray[string]) =
   ## Builds the tester of each of `checkouts` as one does by hand, all at the same time.
   var running: seq[Process]
@@ -48,7 +57,7 @@ proc buildTesters(checkouts: openArray[string]) =
     )
   var failed: seq[string]
   for p in running:
-    let output = p.outputStream.readAll
+    let output = wholeOutput(p)
     if p.waitForExit != 0:
       failed.add output
     p.close
