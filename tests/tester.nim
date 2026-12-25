@@ -33,8 +33,10 @@
 ## Every compile and every run of a file gets its own empty temporary directory (TMPDIR,
 ## TMP, TEMP, so getTempDir() returns it), removed when the tester ends: two files, a retry,
 ## or two testers at once never share temporary files. Programs, compiler caches and logs
-## are kept in a folder per --flags value, so a release and a danger run never use each
-## other's.
+## are kept in a folder per checkout and --flags value, under XDG_CACHE_HOME when it is set:
+## neither two checkouts nor a release and a danger run ever use each other's. A program has
+## the tester's process id in its name and is removed when the tester ends, so two runs in one
+## checkout never execute each other's; the caches and the logs they share.
 ## A failing file is run once more; if it then passes it is reported FLAKY (a bug
 ## to chase, not noise). The failing run's log is kept as `<name>.fail.log` and its
 ## end is printed with either verdict. Prints "N of M passed, K FAILED, F flaky" and exits 1 on
@@ -192,8 +194,9 @@ proc main() =
 
   let
     dir = currentSourcePath().parentDir
-    flagsTag = if flags.len > 0: "-" & flags.hash.toHex else: ""
-    cache = getEnv("XDG_CACHE_HOME", getTempDir()) / "nim" / (project & "-tests" & flagsTag)
+    # Two checkouts with one cache folder would compile over and run each other's programs.
+    runTag = hash(dir & "\n" & flags).toHex
+    cache = getEnv("XDG_CACHE_HOME", getTempDir()) / "nim" / (project & "-tests-" & runTag)
     nim = getCurrentCompilerExe()
     xvfb =
       when defined(windows):
@@ -253,7 +256,7 @@ proc main() =
     )
 
   proc binary(t: Test): string =
-    cache / t.name / t.name.addFileExt(ExeExt)
+    cache / t.name / (t.name & "-" & $getCurrentProcessId()).addFileExt(ExeExt)
 
   proc freshTmp(t: Test): string =
     # This tester's pid and a count: unique between files, compiles, retries and testers.
@@ -407,6 +410,8 @@ proc main() =
     failed = still
   for d in tmpDirs:
     removeDir(d)
+  for t in tests:
+    removeFile(t.binary)
 
   proc why(o: Outcome): string =
     if o.hung:

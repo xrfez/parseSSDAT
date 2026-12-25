@@ -2,8 +2,8 @@
 ## tests/tester.nim and throwaway test files: `nim test` passes names and options on, a value
 ## with a space too, exits 1 when a file fails and 2 for an unknown name, and does not link an
 ## unchanged tester again; `nim testRelease` runs the named file as release and as danger,
-## each from a program of its own, with the caller's --flags added to the task's. The tester
-## itself is guarded by ttester.nim.
+## each from a program and a cache folder of its own, with the caller's --flags added to the
+## task's. The tester itself is guarded by ttester.nim.
 ##
 ## Seen to fail: with one cache folder for all flags; with the --check-args question taken out
 ## of config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
@@ -76,6 +76,9 @@ doAssert defined(extra)
     doAssert modes[0].startsWith("release ") and modes[1].startsWith("danger "), $modes
     doAssert modes[0].split(' ', 1)[1] != modes[1].split(' ', 1)[1],
       "release and danger share a program: " & $modes
+    # The names differ anyway, by the tester's process id: the folders must too.
+    doAssert modes[0].split(' ', 1)[1].parentDir != modes[1].split(' ', 1)[1].parentDir,
+      "release and danger share a cache folder: " & $modes
   finally:
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
