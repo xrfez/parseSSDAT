@@ -7,8 +7,9 @@
 ##   mkdir corpus   # and put in it files that `synthDat` (tests/datsynth.nim) writes
 ##   ./fuzzparse -max_len=131072 corpus
 ## Without libFuzzer, replay files: `nim c -d:fuzzStandalone tests/fuzz/fuzzparse.nim`
-## then `./fuzzparse input...` (with none, it replays a few synthetic files). The test
-## runner builds and runs it that way, so it cannot stop compiling unnoticed. Seed the corpus with files `synthDat` writes.
+## then `./fuzzparse input...` (with none, it replays a few synthetic files).
+## tests/tfuzzreplay.nim builds and runs it that way, so it cannot stop compiling unnoticed.
+## Seed the corpus with files `synthDat` writes.
 
 import parseSSDAT/[decode, types]
 

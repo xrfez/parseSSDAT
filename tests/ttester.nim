@@ -10,7 +10,8 @@
 ## for an unknown name and does not link an unchanged tester again under a running one.
 ##
 ## Seen to fail: with the last line printed for a named run, or with failures, or by
-## --compile-only; with one cache folder for all flags; with --check-args running the tests; with the --check-args question taken out of
+## --compile-only; with one cache folder for all flags; with NIM_TEST_FLAGS set to the flags
+## as typed; with --check-args running the tests; with the --check-args question taken out of
 ## config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
 ## replacing the first.
 
@@ -31,8 +32,11 @@ proc main() =
   writeFile(
     tests / "tquoted.nim",
     """
+import std/[os, strutils]
 import spacemod
 doAssert spaced() == 7
+let flags = parseCmdLine(getEnv("NIM_TEST_FLAGS"))
+doAssert flags.len == 1 and flags[0].endsWith("dir with space"), $flags
 """,
   )
   # Records the temporary directory its compile saw (TMPDIR, read at compile time).

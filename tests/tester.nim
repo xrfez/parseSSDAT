@@ -13,8 +13,8 @@
 ##   --jobs:N          parallel files (default: half the cores)
 ##   --timeout:S       seconds before a file counts as hung (default 300)
 ##   --flags:'...'     extra compiler flags for every file (e.g. sanitizers; never -r), also
-##                     given to the tests as NIM_TEST_FLAGS; split like a
-##                     command line, so a quoted value keeps its spaces:
+##                     given to the tests as NIM_TEST_FLAGS (read it with parseCmdLine);
+##                     split like a command line, so a quoted value keeps its spaces:
 ##                     --flags:'--path:"dir with space"'; given twice, both count
 ##   --no-display      leave out files marked `## Needs display`
 ##   --no-timing       leave out files marked `## Runs alone` (timing-sensitive)
@@ -186,8 +186,9 @@ proc main() =
     if f in ["-r", "--run", "--r"] or f.startsWith("--run:") or f.startsWith("-r:"):
       quit "tester: --flags must not contain " & f & ": the tester runs the tests itself",
         2
-  # Tests that build something themselves build it the same way.
-  putEnv("NIM_TEST_FLAGS", flags)
+  # Tests that build something themselves build it the same way. Quoted again word by word:
+  # parseCmdLine does not know a quote inside a word (--path:"a b").
+  putEnv("NIM_TEST_FLAGS", flags.splitFlags.quoteShellCommand)
 
   let
     dir = currentSourcePath().parentDir
