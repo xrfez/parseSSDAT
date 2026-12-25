@@ -4,18 +4,14 @@
 ## directory, between files, retries and testers, and the tester removes them; only a file the
 ## tester killed is reported as timed out (one that exits 124 itself is not), and it is killed,
 ## not waited for; bad options and a -r in --flags are argument errors; the line
-## "All test files completed." ends a run of every file that passed, and no other; runs with
-## different --flags do not share programs. A copy of config.nims beside it shows that
-## `nim test` and `nim testRelease` pass names and options on, and that `nim test` exits 2
-## for an unknown name and does not link an unchanged tester again under a running one.
+## "All test files completed." ends a run of every file that passed, and no other. What the
+## tasks of config.nims add is in ttasks.nim.
 ##
 ## Seen to fail: with the last line printed for a named run, or with failures, or by
-## --compile-only; with one cache folder for all flags; with NIM_TEST_FLAGS set to the flags
-## as typed; with --check-args running the tests; with the --check-args question taken out of
-## config.nims, or its answer ignored; without -d:nimBetterRun there; with a second --flags
-## replacing the first.
+## --compile-only; with NIM_TEST_FLAGS set to the flags as typed; with --check-args running
+## the tests.
 
-import std/[algorithm, os, osproc, sequtils, strutils, times]
+import std/[algorithm, os, osproc, sequtils, strutils]
 
 proc main() =
   let fx = getTempDir() / "parseSSDAT-ttester-" & $getCurrentProcessId()
@@ -27,7 +23,6 @@ proc main() =
     createDir(d)
   let here = currentSourcePath().parentDir
   copyFile(here / "tester.nim", tests / "tester.nim")
-  copyFile(here.parentDir / "config.nims", fx / "config.nims")
   writeFile(spaced / "spacemod.nim", "proc spaced*(): int = 7\n")
   writeFile(
     tests / "tquoted.nim",
@@ -82,10 +77,6 @@ echo "second run ok"
   proc tester(args: string): (string, int) =
     # The built tester itself, so its own exit code is seen (`nim c -r` turns 2 into 1).
     execCmdEx(quoteShell(testerExe) & " " & args)
-  proc task(args: string): (string, int) =
-    # Only the copied config.nims counts, wherever the temporary directory lies.
-    execCmdEx(quoteShell(getCurrentCompilerExe()) & " --skipParentCfg " & args,
-      workingDir = fx)
   proc completed(output: string): bool =
     "All test files completed." in output
 
@@ -134,10 +125,6 @@ echo "second run ok"
     doAssert not completed(built), "--compile-only claims a complete run:\n" & built
     let (checked, checkedCode) = tester("t124 --once --check-args")
     doAssert checkedCode == 0, "exit " & $checkedCode & ":\n" & checked
-    # Through the task: the name, the option and a value with a space reach the tester.
-    let (viaTask, viaTaskCode) = task("test tquoted --once " & pathFlag)
-    doAssert viaTaskCode == 0 and "1 of 1 passed" in viaTask, viaTask
-    let linked = getLastModificationTime(fx / "bin" / "tester".addFileExt(ExeExt))
     # tslow leaves a marker if it ever wakes: a tester that waits for it instead of killing it
     # (or whose kill fails) is caught, at once or a few seconds later.
     writeFile(
@@ -163,34 +150,6 @@ echo "second run ok"
       let (o, code) = tester(args)
       doAssert code == 2 and says in o, args & " (exit " & $code & "):\n" & o
       doAssert "tester: " in o and "Traceback" notin o, args & ":\n" & o
-    let (failing, failingCode) = task("test t124 --once")
-    doAssert failingCode == 1 and "FAIL   t124 (exit 124," in failing,
-      "exit " & $failingCode & ":\n" & failing
-    let (unknown, unknownCode) = task("test nosuchtest")
-    doAssert unknownCode == 2 and "tester: no test named nosuchtest" in unknown,
-      "exit " & $unknownCode & ":\n" & unknown
-    doAssert getLastModificationTime(fx / "bin" / "tester".addFileExt(ExeExt)) == linked,
-      "`nim test` linked an unchanged tester again: another run may be using it"
-    # Release and danger: the named file only, each time from a program of its own, and with
-    # the caller's --flags beside the task's.
-    writeFile(
-      tests / "tmode.nim",
-      """
-import std/os
-let f = open(getEnv("FX_STATE") / "modes", fmAppend)
-f.writeLine (if defined(danger): "danger " else: "release "), getAppFilename()
-f.close
-doAssert defined(release) or defined(danger)
-doAssert defined(extra)
-""",
-    )
-    let (both, bothCode) = task("testRelease tmode --flags:-d:extra")
-    doAssert bothCode == 0 and both.count("1 of 1 passed") == 2, both
-    let modes = readFile(state / "modes").strip.splitLines
-    doAssert modes.len == 2, $modes
-    doAssert modes[0].startsWith("release ") and modes[1].startsWith("danger "), $modes
-    doAssert modes[0].split(' ', 1)[1] != modes[1].split(' ', 1)[1],
-      "release and danger share a program: " & $modes
   finally:
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
